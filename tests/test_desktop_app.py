@@ -803,7 +803,7 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
         encoding="utf-8"
     )
 
-    assert "AGENTS.md" in gemini_md
+    assert gemini_md.strip() == "@[AGENTS.md](./AGENTS.md)"
     for doc_text in (agents_md, claude_md, deploy_policy, harness_policy, harness_skill):
         assert "scripts/build_desktop.ps1" in doc_text
         assert "SoloLedger.exe" in doc_text

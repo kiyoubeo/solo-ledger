@@ -13,8 +13,8 @@
   - 루트 `SoloLedger.lnk` 및 기존 바탕화면 `SoloLedger.lnk`가 최신 `dist/SoloLedger.exe`(작업 디렉토리: 저장소 루트)를 가리키도록 유지합니다.
 - **Android 모바일 앱 (`dist/SoloLedger-mobile.apk`)**:
   - `android/` 하위 소스·리소스·Gradle 설정을 수정한 경우 `.\android\gradlew.bat -p android assembleDebug` 빌드 후 생성된 APK를 `dist/SoloLedger-mobile.apk`로 복사하여 `/download/apk` 배포 엔드포인트와 동기화합니다.
-- **컨테이너 및 Cloud Run 매니페스트 (`Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml`)**:
-  - 의존성(`pyproject.toml`), 필수 정적 파일, 환경변수, 포트(`8000`), 스케줄러/헬스체크 경로 변경 시 배포 매니페스트를 함께 갱신합니다.
+- **컨테이너 및 Cloud Run 매니페스트 (`Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml`, `scripts/deploy_cloudrun.ps1`)**:
+  - 의존성(`pyproject.toml`), 필수 정적 파일, 환경변수, 포트(`8000`), 스케줄러/헬스체크 경로 변경 시 배포 매니페스트 및 Cloud Run 배포 스크립트를 함께 갱신합니다.
 
 ## 2. 실행 중 배포 프로세스 및 백그라운드 서버 동기화
 

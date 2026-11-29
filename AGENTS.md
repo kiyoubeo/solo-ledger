@@ -57,7 +57,7 @@
 - **모바일·서버·클라우드 배포 산출물 동기화**:
   - `android/` 하위 코드 수정 시 `.\android\gradlew.bat -p android assembleDebug` 빌드 후 `dist/SoloLedger-mobile.apk`(`GET /download/apk` 배포 경로)를 최신화합니다.
   - `SoloLedger.exe`는 `127.0.0.1:8000`의 기존 서버를 우선 재사용(`reuse_existing`)하므로, 별도 백그라운드 서버(`scripts/server_service.ps1` / `logs/server.pid`)가 기동 중일 때 백엔드를 수정했다면 반드시 백그라운드 서버도 재기동합니다.
-  - 의존성(`pyproject.toml`), 환경변수, 포트(`8000`), 정적 리소스 경로 변경 시 `Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml` 정합성을 함께 유지합니다.
+  - 의존성(`pyproject.toml`), 환경변수, 포트(`8000`), 정적 리소스 경로 변경 시 `Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml`, `scripts/deploy_cloudrun.ps1` 정합성을 함께 유지합니다.
 - **운영 원장(`sololedger_prod.db`)·증빙(`archive/`) 절대 보호 및 `dist/` 격리**:
   - 사용자의 명시적 승인 및 사전 백업(`backup-nas` 또는 스냅샷 복사) 없이 루트 운영 자산(`sololedger_prod.db`, `archive/`, `.env`, `company/`)을 삭제, 초기화(`reset-test`), 덮어쓰기, 임의 변조하는 행위를 엄격히 금지합니다.
   - 모든 `pytest` 테스트는 격리된 임시 경로(`tests/conftest.py`)에서만 실행되어야 하며, `dist/` 및 `build/` 내부에 `.db`, `.db-wal`, `.db-shm`, `.env` 파일을 생성·방치해서는 안 됩니다.
