@@ -40,7 +40,7 @@ Use `scripts/harness.ps1` to verify changes, record development logs, and commit
 3. **Auto-Bump Version, Rebuild & Sync Deployed Programs When Runtime Inputs Change**:
    - `dist/` is gitignored, so source commits alone do **not** update user-facing executables.
    - Whenever runtime files (`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`, `Dockerfile`, `deploy/cloudrun.yaml`, `android/`) change, `scripts/build_desktop.ps1` and `scripts/harness.ps1 commit-push` automatically bump the patch version (`X.Y.Z` → `X.Y.(Z+1)`) once per commit cycle across `src/sololedger/__init__.py`, `pyproject.toml`, and `deploy/cloudrun.yaml` (use `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 bump-version -Bump minor` before building for minor/major bumps).
-   - Rebuild `dist/SoloLedger.exe`, verify the compiled version via `--check-only` (`build/desktop_smoke_check.json`), and refresh shortcuts:
+   - Rebuild `dist/SoloLedger.exe`, verify the compiled version via `--check-only` (`build/desktop_smoke_check.json`), package the distributable `.zip` archive (`dist/SoloLedger-vX.Y.Z-win64.zip` & `dist/SoloLedger-win64-latest.zip` via `scripts/package_release.ps1`), and refresh shortcuts:
      ```powershell
      powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
      ```

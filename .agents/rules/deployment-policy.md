@@ -16,8 +16,10 @@
 ## 2. 배포 산출물 최신성 및 버전 일치 유지 (No Stale Binary)
 
 - `dist/` 디렉토리는 `.gitignore`에 포함되어 있으므로 Git 커밋만으로는 사용자 실행 파일에 변경사항이 반영되지 않습니다.
-- **Windows 데스크톱 앱 (`dist/SoloLedger.exe`)**:
-  - 번들 입력 파일(`src/sololedger/**/*.py`, `scripts/desktop_entry.py`, `sql/schema.sql`, `sql/bigquery_property_graph.sql`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`) 중 하나라도 수정한 경우, 작업 턴 종료 전 반드시 아래 스크립트를 실행하여 자동 버전업·재빌드 및 헤드리스 자가진단(`--check-only`, `build/desktop_smoke_check.json` 버전 일치 검증) 통과를 확인합니다:
+- **Windows 데스크톱 앱 및 배포용 ZIP 패키지 (`dist/SoloLedger.exe`, `dist/SoloLedger-vX.Y.Z-win64.zip`, `dist/SoloLedger-win64-latest.zip`)**:
+  - 모든 데스크톱 배포프로그램은 **압축 파일(`.zip`) 형식**을 표준 배포 산출물로 생성합니다(`scripts/package_release.ps1` 자동 호출).
+  - 기본 클린 배포 패키지(`dist/SoloLedger-vX.Y.Z-win64.zip` 및 `dist/SoloLedger-win64-latest.zip`)는 OS 임시 폴더 스테이징을 통해 `SoloLedger.exe`, 초기 `.env` 템플릿(`.env.example` 기반, 개인 보안키·원장 제외), `USER_MANUAL.html`, `SoloLedger-mobile.apk`, `README_설치안내.txt`를 묶어 생성하며, 다른 PC로 원장·보안키를 통째로 이전할 때는 `-IncludeMigrationZip` 옵션으로 `dist/SoloLedger-vX.Y.Z-win64-full-migration.zip`(핫 백업 `sololedger_prod.db` + `.env` + `archive/` 포함)을 함께 생성합니다.
+  - 번들 입력 파일(`src/sololedger/**/*.py`, `scripts/desktop_entry.py`, `sql/schema.sql`, `sql/bigquery_property_graph.sql`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`) 중 하나라도 수정한 경우, 작업 턴 종료 전 반드시 아래 스크립트를 실행하여 자동 버전업·재빌드·헤드리스 자가진단(`--check-only`) 및 배포 ZIP 패키징 통과를 확인합니다:
     ```powershell
     powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
     ```

@@ -95,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_wf_ckpt_tx_status ON workflow_checkpoints(tx_id, 
 
 -- Initial Seed Data for 1-Person Corporation Tax Rules (Firefly III-style expanded ruleset)
 DELETE FROM tax_classification_rules
-WHERE priority IN (10, 20, 30, 35, 38, 40);
+WHERE priority IN (10, 20, 25, 30, 35, 38, 40);
 INSERT OR IGNORE INTO tax_classification_rules
 (priority, match_field, match_pattern, target_account_code, target_account_name, force_non_deductible, non_deduct_reason, set_vehicle_flag, require_memo_prompt)
 VALUES
@@ -103,7 +103,9 @@ VALUES
 (10, 'MERCHANT_NAME', '(쿠팡|네이버페이|네이버파이낸셜|알리익스프레스|이니시스|토스페이먼츠|카카오페이|주식회사카카|PAYCO|페이코|스마일페이|십일번가|11번가|지마켓|옥션|무신사)', '999', '미분류', 0, NULL, 0, 1),
 -- Rule 2: Gas stations, auto maintenance, parking, toll -> Vehicle Expense + Non-deductible VAT (Passenger car)
 (20, 'MERCHANT_NAME', '(주유|에너지|에너|정유|오일|석유|칼텍스|스피드메이트|오토큐|하이패스|주차|파킹|단지\s*관리단|시설관리공단|파크(?!시티|뷰|타운|스퀘어|호텔|몰|에비뉴)|정비|모터스|타이어|세차|카쉐어링|쏘카|피플카)', '822', '차량유지비', 1, 'PASSENGER_CAR', 1, 0),
--- Rule 3: SaaS, AI subscriptions, Cloud, Telecom, Transit Card, Post Office, Utilities -> Service Fees
-(30, 'MERCHANT_NAME', '(GITHUB|OPENAI|GOOGLE|구글페이먼트|AWS|클라우드|웨이브|넷플릭스|유튜브|한국전력|도시가스|이비카드|티머니|우체국|우정사업본부)', '831', '지급수수료', 0, NULL, 0, 0),
+-- Rule 2b: Public transit (bus, subway, postpaid transit card), rail, air, taxi -> Travel & Transit Expense + Non-deductible VAT (Passenger transport)
+(25, 'MERCHANT_NAME', '(교통[\s\-_]*(?:버스|지하철|전철|택시)|대중교통|후불교통|시내버스|마을버스|광역버스|고속버스|시외버스|공항버스|도시철도|서울교통공사|부산교통공사|인천교통공사|대구교통공사|광주교통공사|대전교통공사|신분당선|공항철도|한국철도공사|주식회사\s*에스알|(?:개인|일반|법인|모범|고급)[\s_]*택시|카카오\s*T?\s*(?:일반|블랙|벤티|모범|개인|법인)?[\s_]*택시|티머니|이비카드|캐시비|마이비|이동의즐거움|로카모빌리티)', '812', '여비교통비', 1, 'PASSENGER_TRANSPORT', 0, 0),
+-- Rule 3: SaaS, AI subscriptions, Cloud, Telecom, Post Office, Utilities -> Service Fees
+(30, 'MERCHANT_NAME', '(GITHUB|OPENAI|GOOGLE|구글페이먼트|AWS|클라우드|웨이브|넷플릭스|유튜브|한국전력|도시가스|우체국|우정사업본부)', '831', '지급수수료', 0, NULL, 0, 0),
 -- Rule 4: Cafes, Restaurants, Bakeries, Convenience stores -> Welfare Expense
 (40, 'MERCHANT_NAME', '(이마트24|컴포즈|컴파스커피|매머드|브루다|스타벅스|투썸|이디야|메가엠지씨|메가커피|빽다방|더벤티|더리터|드롭탑|폴바셋|할리스|파스쿠찌|맥도날드|롯데리아|맘스터치|버거|샐러디|서브웨이|가마로강정|카페|커피|베이커리|성심당|파리바게뜨|뚜레쥬르|식당|푸드|에프앤|통닭|치킨|피자|수산|회관|면옥|국밥|갈비|삼겹|김밥|분식|휴게소|쿠킹|우아한형제|주식회사우아|요기요|씨유|GS25|WE25|세븐일레븐|코리아세|미니스톱)', '811', '복리후생비', 0, NULL, 0, 1);

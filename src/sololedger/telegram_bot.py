@@ -13,6 +13,13 @@ _MEMO_ACCOUNT_KEYWORDS = [
     ),
     (re.compile(r"(비품|모니터|노트북|키보드|책상|의자)"), ("212", "비품", False, None)),
     (re.compile(r"(주차|주유|세차|정비|하이패스|통행료)"), ("822", "차량유지비", True, "PASSENGER_CAR")),
+    (
+        re.compile(
+            r"(택시|대중교통|후불교통|교통카드|시내버스|고속버스|시외버스|공항버스|"
+            r"지하철|전철|철도|기차|승차권|항공권|KTX|SRT|대리운전)"
+        ),
+        ("812", "여비교통비", True, "PASSENGER_TRANSPORT"),
+    ),
     (re.compile(r"(도서|책|인쇄|출판)"), ("826", "도서인쇄비", False, None)),
     (
         re.compile(r"(소프트웨어|구독|클라우드|서버|수수료|인증서|범용인증서|라이선스)"),

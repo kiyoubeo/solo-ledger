@@ -2,9 +2,15 @@
 
 import re
 import sqlite3
+import unicodedata
 from typing import Any, Dict, Optional, Tuple
 
 from sololedger.merchant_service import ACCOUNT_CODE_NAMES
+
+
+def _normalize_merchant_text(text: Optional[str]) -> str:
+    """Normalize full-width Latin/digits/punctuation (e.g. '카카오Ｔ일반택시＿０') to NFKC."""
+    return unicodedata.normalize("NFKC", text or "").strip()
 
 
 def calculate_supply_and_vat(
@@ -77,8 +83,15 @@ _BUILTIN_INSURANCE_RE = re.compile(
     re.IGNORECASE,
 )
 _BUILTIN_TRAVEL_RE = re.compile(
-    r"(항공|고속버스|시외버스|공항버스|시티투어|카카오T대리|대리운전|운송사업조합|해운조합|여객선|"
-    r"한국철도공사|주식회사\s*에스알|개인택시|"
+    r"(항공|고속버스|시외버스|공항버스|시내버스|마을버스|광역버스|시티투어|"
+    r"교통[\s\-_]*(?:버스|지하철|전철|택시)|대중교통|후불교통|"
+    r"(?:^|\s)지하철\s*\d+건|도시철도|서울교통공사|부산교통공사|인천교통공사|"
+    r"대구교통공사|광주교통공사|대전교통공사|신분당선|공항철도|"
+    r"카카오T대리|대리운전|운송사업조합|해운조합|여객선|"
+    r"한국철도공사|주식회사\s*에스알|"
+    r"(?:개인|일반|법인|모범|고급)[\s_]*택시|"
+    r"카카오\s*T?\s*(?:일반|블랙|벤티|모범|개인|법인)?[\s_]*택시|"
+    r"티머니|이비카드|캐시비|마이비|이동의즐거움|로카모빌리티|"
     r"와이페이모어|놀유니버스|(?<!문구)야놀자|인터파크|하나투어|모두투어|아고다|트립닷컴|마이리얼트립)",
     re.IGNORECASE,
 )
@@ -113,7 +126,7 @@ _BUILTIN_SITE_SUBCONTRACT_RE = re.compile(
     re.IGNORECASE,
 )
 _BUILTIN_SERVICE_FEE_RE = re.compile(
-    r"(알림서비스|연회비|문자서비스|인증수수료|티머니|이비카드|후불교통|스카이라이프|케이티에이치|"
+    r"(알림서비스|연회비|문자서비스|인증수수료|스카이라이프|케이티에이치|"
     r"HCN|우정사업본부|우체국|네이버플러스|와우\s*멤버십|와우멤버십|일상케어|안심케어|나이스_마이홈|"
     r"법원행정처|인터넷등기소|대법원)",
     re.IGNORECASE,
@@ -145,16 +158,28 @@ _BUILTIN_CAFE_PARK_GUARD_RE = re.compile(
     r"파리바게|뚜레쥬르|베이커리|김밥|분식|치킨|피자)",
     re.IGNORECASE,
 )
+_BUILTIN_CVS_FOOD_BRANCH_GUARD_RE = re.compile(
+    r"(커피|카페|컴포즈|메가엠지씨|메가커피|스타벅스|투썸|이디야|빽다방|더벤티|할리스|폴바셋|"
+    r"파리바게|뚜레쥬르|베이커리|김밥|분식|치킨|피자|씨유|CU|GS25|세븐일레븐|이마트24|미니스톱)",
+    re.IGNORECASE,
+)
 
 
 def is_uncertain_item_merchant(merchant_name: Optional[str]) -> bool:
     """Return True when a merchant sells mixed/unknown items or is a PG gateway without item info."""
-    m_txt = (merchant_name or "").strip()
+    m_txt = _normalize_merchant_text(merchant_name)
     if not m_txt:
         return True
     if "쿠팡이츠" in m_txt or "와우 멤버십" in m_txt or "와우멤버십" in m_txt:
         return False
-    if "카카오T대리" in m_txt or "알림서비스" in m_txt or "연회비" in m_txt:
+    if (
+        "카카오T대리" in m_txt
+        or "택시" in m_txt
+        or "후불교통" in m_txt
+        or "대중교통" in m_txt
+        or "알림서비스" in m_txt
+        or "연회비" in m_txt
+    ):
         return False
     if "시설관리공단" in m_txt:
         return False
@@ -263,7 +288,8 @@ def evaluate_tax_rules(
     biz_item: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate merchant_name against active tax_classification_rules and cached merchant data."""
-    m_txt = merchant_name or ""
+    raw_txt = merchant_name or ""
+    m_txt = _normalize_merchant_text(raw_txt)
 
     # 1. User-learned exact rules (priority < 10) always take top precedence
     cursor.execute(
@@ -284,7 +310,7 @@ def evaluate_tax_rules(
         vehicle_flag,
         memo_prompt,
     ) in cursor.fetchall():
-        if re.search(pattern, m_txt, re.IGNORECASE):
+        if re.search(pattern, raw_txt, re.IGNORECASE) or re.search(pattern, m_txt, re.IGNORECASE):
             learned_vat = (
                 "PENDING"
                 if acc_code == "999"
@@ -372,7 +398,10 @@ def evaluate_tax_rules(
             "require_memo_prompt": True,
         }
         return _apply_cached_merchant_overrides(cursor, base_ent, merchant_name, biz_reg_no)
-    if _BUILTIN_TRAVEL_RE.search(m_txt):
+    if _BUILTIN_TRAVEL_RE.search(m_txt) and not (
+        _BUILTIN_CVS_FOOD_BRANCH_GUARD_RE.search(m_txt)
+        and not re.search(r"(교통[\s\-_]|택시|철도공사|에스알|항공|고속버스|시외버스|티머니|이비카드)", m_txt)
+    ):
         base_trv = {
             "account_code": "812",
             "account_name": "여비교통비",
@@ -471,6 +500,12 @@ def evaluate_tax_rules(
                 and not re.search(r"(주유|석유|정유|주차장|하이패스|정비|세차)", m_txt)
             ):
                 continue
+            if (
+                acc_code == "812"
+                and _BUILTIN_CVS_FOOD_BRANCH_GUARD_RE.search(m_txt)
+                and not re.search(r"(교통[\s\-_]|택시|철도공사|에스알|항공|고속버스|시외버스|티머니|이비카드)", m_txt)
+            ):
+                continue
             rule_vat = (
                 "PENDING"
                 if acc_code == "999"
@@ -528,7 +563,7 @@ def generate_default_memo(
     if account_code == "830" and require_memo_prompt:
         return None
 
-    m_name = (merchant_name or "").strip()
+    m_name = _normalize_merchant_text(merchant_name)
     if is_uncertain_item_merchant(m_name):
         return None
 
@@ -566,6 +601,24 @@ def generate_default_memo(
             for k in ("놀유니버스", "야놀자", "인터파크", "투어", "아고다", "트립", "와이페이모어", "취급수수료")
         ):
             return "출장·여비 여행플랫폼 수수료"
+        if (
+            any(
+                k in m_name
+                for k in (
+                    "교통-",
+                    "티머니",
+                    "이비카드",
+                    "캐시비",
+                    "마이비",
+                    "이동의즐거움",
+                    "로카모빌리티",
+                    "후불교통",
+                    "대중교통",
+                )
+            )
+            and "택시" not in m_name
+        ):
+            return "대중교통(버스·지하철) 교통카드 이용"
         return "업무용 대중교통·여비교통비"
     if account_code == "821":
         return "업무용 보험료(여행자·배상책임 등)"
@@ -576,8 +629,6 @@ def generate_default_memo(
     if account_code == "831":
         if any(k in m_name for k in ("법원행정처", "인터넷등기소", "대법원")):
             return "법인 등기부등본·제증명 발급 수수료"
-        if "티머니" in m_name or "이비카드" in m_name:
-            return "대중교통(버스·지하철) 교통카드 이용"
         if "알림서비스" in m_name:
             return "법인카드 알림서비스 수수료"
         if "우체국" in m_name or "우정사업본부" in m_name:

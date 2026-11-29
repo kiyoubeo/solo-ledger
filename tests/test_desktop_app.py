@@ -806,6 +806,7 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
     assert gemini_md.strip() == "@[AGENTS.md](./AGENTS.md)"
     for doc_text in (agents_md, claude_md, deploy_policy, harness_policy, harness_skill):
         assert "scripts/build_desktop.ps1" in doc_text
+        assert "package_release.ps1" in doc_text
         assert "SoloLedger.exe" in doc_text
         assert "SoloLedger-mobile.apk" in doc_text
         assert "sololedger_prod.db" in doc_text
@@ -815,6 +816,7 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
     assert "SoloLedger Deploy Guard" in stop_guard
     assert "staleExeSources" in stop_guard
     assert "exeVersionMismatch" in stop_guard
+    assert "staleReleaseZip" in stop_guard
     assert "strayDistFiles" in stop_guard
 
     if sys.platform == "win32":
@@ -841,10 +843,29 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
         assert "version" in payload
         assert payload["desktop_exe"]["path"] == "dist/SoloLedger.exe"
         assert payload["desktop_exe"]["status"] in ("FRESH", "STALE", "MISSING")
+        assert "release_zip" in payload
+        assert payload["release_zip"]["latest_path"] == "dist/SoloLedger-win64-latest.zip"
+        assert payload["release_zip"]["status"] in ("FRESH", "STALE", "MISSING")
         assert payload["android_apk"]["path"] == "dist/SoloLedger-mobile.apk"
         assert payload["isolation"]["dist_clean"] is True
         assert "shortcuts" in payload
         assert "processes" in payload
+
+        latest_zip = repo_root / "dist" / "SoloLedger-win64-latest.zip"
+        if latest_zip.exists():
+            import zipfile
+
+            env_example_text = (repo_root / ".env.example").read_text(encoding="utf-8")
+            with zipfile.ZipFile(latest_zip, "r") as zf:
+                names = set(zf.namelist())
+                assert "SoloLedger/SoloLedger.exe" in names
+                assert "SoloLedger/.env" in names
+                assert "SoloLedger/.env.example" in names
+                assert "SoloLedger/USER_MANUAL.html" in names
+                assert "SoloLedger/README_설치안내.txt" in names
+                assert "SoloLedger/sololedger_prod.db" not in names
+                bundled_env = zf.read("SoloLedger/.env").decode("utf-8")
+                assert bundled_env == env_example_text
 
 
 def test_wheel_site_packages_path_resolution_falls_back_to_workdir(tmp_path: Path) -> None:

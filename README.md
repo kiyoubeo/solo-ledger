@@ -78,13 +78,17 @@ SoloLedger/
 
 ---
 
-## 4. 독립 창 Windows 데스크톱 앱 실행 (`SoloLedger.exe`)
+## 4. 독립 창 Windows 데스크톱 앱 실행 및 ZIP 배포 패키지 (`SoloLedger.exe` / `.zip`)
 
-매번 PowerShell 명령어로 서버를 수동 실행할 필요 없이, 내장 FastAPI 서버와 전용 WebView2 창이 통합된 단독 데스크톱 프로그램으로 실행할 수 있습니다.
+매번 PowerShell 명령어로 서버를 수동 실행할 필요 없이, 내장 FastAPI 서버와 전용 WebView2 창이 통합된 단독 데스크톱 프로그램으로 실행하거나 **단일 `.zip` 압축 파일**로 다른 PC에 바로 배포할 수 있습니다.
 
-- **단일 실행파일(`dist\SoloLedger.exe`) 및 바탕화면 바로가기 빌드**:
+- **단일 실행파일(`dist\SoloLedger.exe`), 배포용 압축파일(`.zip`) 및 바탕화면 바로가기 빌드**:
   ```powershell
+  # 기본 클린 설치용 ZIP (dist\SoloLedger-v<버전>-win64.zip, dist\SoloLedger-win64-latest.zip) 자동 생성
   powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 -CreateDesktopShortcut
+
+  # 내 다른 PC 이전용 풀 패키지 ZIP (현재 .env + 원장 DB 핫백업 + 증빙 포함)까지 2종 동시 생성
+  powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 -CreateDesktopShortcut -IncludeMigrationZip
   ```
 - **즉시 실행**:
   - 프로젝트 루트의 `SoloLedger.lnk` (또는 바탕화면 `SoloLedger` 아이콘, `dist\SoloLedger.exe`) 더블클릭

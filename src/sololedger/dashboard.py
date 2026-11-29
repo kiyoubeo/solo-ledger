@@ -24,7 +24,7 @@ from sololedger.tax_engine import (
     is_uncertain_item_merchant,
     learn_merchant_rule,
 )
-from sololedger.telegram_bot import _refresh_receipt_archived_filename
+from sololedger.telegram_bot import _detect_memo_account_override, _refresh_receipt_archived_filename
 from sololedger.vehicle_tracker import get_vehicle_expense_summary
 
 ACCOUNT_CODE_CATALOG: Dict[str, str] = {
@@ -79,13 +79,17 @@ def update_transaction_classification(
     elif resolved_code == "822" and vat_deduction_type is None:
         resolved_vat_type = "NON_DEDUCTIBLE"
         resolved_reason = resolved_reason or "PASSENGER_CAR"
+    elif resolved_code == "812" and vat_deduction_type is None and not was_exempt:
+        resolved_vat_type = "NON_DEDUCTIBLE"
+        resolved_reason = resolved_reason or "PASSENGER_TRANSPORT"
     elif resolved_code != "999" and resolved_vat_type in ("PENDING", "PENDING_CHECK"):
         resolved_vat_type = "DEDUCTIBLE"
 
-    if resolved_code not in ("900", "813", "822") and resolved_reason in (
+    if resolved_code not in ("900", "813", "822", "812") and resolved_reason in (
         "PERSONAL_USE",
         "ENTERTAINMENT",
         "PASSENGER_CAR",
+        "PASSENGER_TRANSPORT",
     ) and non_deduct_reason is None:
         resolved_reason = None
 
@@ -296,6 +300,7 @@ _SYSTEM_AUTO_MEMOS = {
     "하이패스 통행료",
     "업무용승용차 자동차세 납부",
     "업무용 대중교통·여비교통비",
+    "대중교통(버스·지하철) 교통카드 이용",
     "출장·여비 여행플랫폼 수수료",
     "법인 등기부등본·제증명 발급 수수료",
     "사적사용·가사경비 제외 (대표자 가지급금/가수금 정산)",
@@ -342,7 +347,7 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
     cursor.execute(
         """
         SELECT tx_id, raw_merchant_name, biz_reg_no, total_amount,
-               supply_value, vat_amount, reconcile_status,
+               supply_value, vat_amount, reconcile_status, exported_year_month,
                account_code, account_name, vat_deduction_type,
                non_deduct_reason, counterparty_info
         FROM card_transactions
@@ -358,6 +363,7 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
         m_name = str(r["raw_merchant_name"] or "")
         cur_code = str(r["account_code"] or "999")
         cur_memo = str(r["counterparty_info"] or "").strip()
+        is_exported = bool(str(r["exported_year_month"] or "").strip())
         if cur_code == "900":
             if not cur_memo:
                 excl_memo = generate_default_memo("900", m_name, False)
@@ -371,6 +377,9 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                 )
                 _refresh_receipt_archived_filename(cursor, tx_id)
                 auto_memo_filled_count += 1
+            continue
+
+        if is_exported and cur_code != "999":
             continue
 
         has_confirmed_evidence = tx_id in confirmed_tx_ids
@@ -390,6 +399,18 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                     and rule_eval["account_code"] != cur_code
                 ):
                     should_reclassify = True
+        elif cur_memo and cur_code in ("999", "830", "831"):
+            memo_override = _detect_memo_account_override(cur_memo)
+            if memo_override and memo_override[0] == "812" and cur_code != "812":
+                rule_eval = {
+                    "account_code": "812",
+                    "account_name": "여비교통비",
+                    "vat_deduction_type": "NON_DEDUCTIBLE",
+                    "non_deduct_reason": "PASSENGER_TRANSPORT",
+                    "is_vehicle_expense": False,
+                    "require_memo_prompt": False,
+                }
+                should_reclassify = True
 
         if should_reclassify:
             new_code = rule_eval["account_code"]
@@ -424,7 +445,11 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                 )
                 cur_memo = ""
             else:
-                was_pass_car_or_ent = r["non_deduct_reason"] in ("PASSENGER_CAR", "ENTERTAINMENT")
+                was_pass_car_or_ent = r["non_deduct_reason"] in (
+                    "PASSENGER_CAR",
+                    "ENTERTAINMENT",
+                    "PASSENGER_TRANSPORT",
+                )
                 keep_hometax_non_ded = (
                     r["reconcile_status"] == "HOMETAX_VERIFIED"
                     and r["vat_deduction_type"] in ("EXEMPT", "NON_DEDUCTIBLE")
@@ -475,7 +500,9 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                     (tx_id,),
                 )
                 _refresh_receipt_archived_filename(cursor, tx_id)
-        elif not cur_memo or cur_memo in _SYSTEM_AUTO_MEMOS or should_reclassify:
+        elif not cur_memo or cur_memo in _SYSTEM_AUTO_MEMOS or (
+            should_reclassify and not has_user_custom_memo
+        ):
             req_prompt = bool(rule_eval.get("require_memo_prompt", False))
             auto_memo = generate_default_memo(new_code, m_name, req_prompt)
             if auto_memo and auto_memo != cur_memo:

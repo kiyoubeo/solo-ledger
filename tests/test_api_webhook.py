@@ -7,7 +7,7 @@ def test_health_endpoint(client):
     data = resp.json()
     assert data["status"] == "ok"
     assert data["service"] == "sololedger-api"
-    assert data["active_tax_rules"] == 4
+    assert data["active_tax_rules"] == 5
 
 
 def test_webhook_unauthorized_rejected(client):

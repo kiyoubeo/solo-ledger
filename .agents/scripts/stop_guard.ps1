@@ -41,12 +41,14 @@ try {
         } | ForEach-Object { $_.Name })
     }
 
-    # 2) dist/SoloLedger.exe must not be older than desktop bundle inputs AND must match __version__
+    # 2) dist/SoloLedger.exe AND dist/SoloLedger-v<Version>-win64.zip must be fresh & version-matched
     $ExePath = Join-Path $DistDir "SoloLedger.exe"
     $staleExeSources = @()
     $exeVersionMismatch = ""
+    $staleReleaseZip = ""
     if (Test-Path $ExePath) {
-        $exeTime = (Get-Item $ExePath).LastWriteTime
+        $exeItem = Get-Item $ExePath
+        $exeTime = $exeItem.LastWriteTime
         $bundleCandidates = @()
         $srcDir = Join-Path $RepoRoot "src\sololedger"
         if (Test-Path $srcDir) {
@@ -68,6 +70,16 @@ try {
                     $exeVersionMismatch = "exe=v$($smokeObj.version) != source=v$codeVersion"
                 }
             } catch {}
+        }
+
+        if ($codeVersion) {
+            $VerZip = Join-Path $DistDir "SoloLedger-v$codeVersion-win64.zip"
+            $LatestZip = Join-Path $DistDir "SoloLedger-win64-latest.zip"
+            if (-not (Test-Path $VerZip) -or -not (Test-Path $LatestZip)) {
+                $staleReleaseZip = "missing SoloLedger-v$codeVersion-win64.zip"
+            } elseif ((Get-Item $VerZip).LastWriteTime -lt $exeTime.AddSeconds(-2)) {
+                $staleReleaseZip = "SoloLedger-v$codeVersion-win64.zip older than SoloLedger.exe"
+            }
         }
     }
 
@@ -98,7 +110,9 @@ try {
         $guardReason = "[SoloLedger Deploy Guard] Stray runtime DB/.env file(s) detected inside dist/ ($joinedStray). Remove stray files in dist/ or run scripts/build_desktop.ps1 so dist/ remains isolated from production ledger."
     } elseif ($staleExeSources.Count -gt 0 -or (-not [string]::IsNullOrWhiteSpace($exeVersionMismatch))) {
         $detail = if ($exeVersionMismatch) { $exeVersionMismatch } else { (($staleExeSources | Select-Object -First 5) -join ", ") }
-        $guardReason = "[SoloLedger Deploy Guard] Deployed desktop binary dist/SoloLedger.exe is STALE ($detail). Run: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 to rebuild v$codeVersion, smoke-check, and sync shortcuts before ending the turn."
+        $guardReason = "[SoloLedger Deploy Guard] Deployed desktop binary dist/SoloLedger.exe is STALE ($detail). Run: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 to rebuild v$codeVersion, smoke-check, package ZIP, and sync shortcuts before ending the turn."
+    } elseif (-not [string]::IsNullOrWhiteSpace($staleReleaseZip)) {
+        $guardReason = "[SoloLedger Deploy Guard] Release ZIP package in dist/ is missing or stale ($staleReleaseZip). Run: powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1 (or scripts/build_desktop.ps1) before ending the turn."
     } elseif ($staleApkFiles.Count -gt 0) {
         $joinedApk = (($staleApkFiles | Select-Object -First 4) -join ", ")
         $guardReason = "[SoloLedger Deploy Guard] Android sources changed ($joinedApk) without updating dist/SoloLedger-mobile.apk. Build assembleDebug via .\android\gradlew.bat -p android assembleDebug and copy APK to dist/SoloLedger-mobile.apk before ending the turn."

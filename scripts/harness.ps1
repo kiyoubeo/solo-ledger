@@ -14,7 +14,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("verify", "review-plan", "graph", "deploy-status", "bump-version", "log", "commit-push", "status")]
+    [ValidateSet("verify", "review-plan", "graph", "deploy-status", "bump-version", "package", "log", "commit-push", "status")]
     [string]$Action = "status",
 
     [Parameter(Position = 1)]
@@ -27,6 +27,8 @@ param(
     [string]$Bump = "auto",
 
     [switch]$IncludeAndroid,
+
+    [switch]$IncludeMigrationZip,
 
     [switch]$Json
 )
@@ -545,6 +547,9 @@ function Get-DeploymentStatusReport {
         if ($builtExeVersion -and ($builtExeVersion -ne $codeVersion)) {
             $staleDesktopFiles += "version_mismatch(exe=v$builtExeVersion,code=v$codeVersion)"
         }
+        if ($exeItem.Length -lt 10MB) {
+            $staleDesktopFiles += "incomplete_binary(${exeSizeMb}MB)"
+        }
         $exeStatus = if ($staleDesktopFiles.Count -eq 0) { "FRESH" } else { "STALE" }
     }
 
@@ -601,6 +606,31 @@ function Get-DeploymentStatusReport {
         }
     }
 
+    $RelZipName = "SoloLedger-v$codeVersion-win64.zip"
+    $RelZipPath = Join-Path $DistDir $RelZipName
+    $LatestZipPath = Join-Path $DistDir "SoloLedger-win64-latest.zip"
+    $MigZipName = "SoloLedger-v$codeVersion-win64-full-migration.zip"
+    $MigZipPath = Join-Path $DistDir $MigZipName
+
+    $relZipExists = (Test-Path $RelZipPath)
+    $latestZipExists = (Test-Path $LatestZipPath)
+    $migZipExists = (Test-Path $MigZipPath)
+    $relZipSizeMb = if ($relZipExists) { [Math]::Round((Get-Item $RelZipPath).Length / 1MB, 2) } else { 0.0 }
+    $migZipSizeMb = if ($migZipExists) { [Math]::Round((Get-Item $MigZipPath).Length / 1MB, 2) } else { 0.0 }
+    $relZipLastWrite = if ($relZipExists) { (Get-Item $RelZipPath).LastWriteTime.ToString("yyyy-MM-ddTHH:mm:ssK") } else { $null }
+    $relZipStatus = "MISSING"
+    if ($relZipExists) {
+        if (-not $latestZipExists) {
+            $relZipStatus = "STALE"
+        } elseif ($exeExists -and ((Get-Item $RelZipPath).LastWriteTime -lt (Get-Item $ExePath).LastWriteTime.AddSeconds(-2))) {
+            $relZipStatus = "STALE"
+        } elseif ($exeStatus -eq "STALE") {
+            $relZipStatus = "STALE"
+        } else {
+            $relZipStatus = "FRESH"
+        }
+    }
+
     return [ordered]@{
         version = $codeVersion
         desktop_exe = [ordered]@{
@@ -612,6 +642,18 @@ function Get-DeploymentStatusReport {
             size_mb       = $exeSizeMb
             last_write    = $exeLastWrite
             stale_files   = $staleDesktopFiles
+        }
+        release_zip = [ordered]@{
+            path                  = "dist/$RelZipName"
+            latest_path           = "dist/SoloLedger-win64-latest.zip"
+            exists                = $relZipExists
+            latest_exists         = $latestZipExists
+            status                = $relZipStatus
+            size_mb               = $relZipSizeMb
+            last_write            = $relZipLastWrite
+            migration_zip_path    = "dist/$MigZipName"
+            migration_zip_exists  = $migZipExists
+            migration_zip_size_mb = $migZipSizeMb
         }
         shortcuts = [ordered]@{
             workspace_lnk = (Test-Path $RootShortcut)
@@ -663,6 +705,13 @@ function Invoke-DeployStatus([bool]$AsJson = $false) {
 
     Write-Host "Shortcuts (Workspace / Desktop)   : Workspace=$($rep.shortcuts.workspace_lnk), Desktop=$($rep.shortcuts.desktop_lnk)"
 
+    $zipColor = if ($rep.release_zip.status -eq "FRESH") { "Green" } else { "Yellow" }
+    $migNote = if ($rep.release_zip.migration_zip_exists) { "Present ($($rep.release_zip.migration_zip_size_mb) MB)" } else { "None" }
+    Write-Host "Release ZIP ($($rep.release_zip.path)) : $($rep.release_zip.status) ($($rep.release_zip.size_mb) MB, Latest=$($rep.release_zip.latest_exists), Migration=$migNote)" -ForegroundColor $zipColor
+    if ($rep.release_zip.status -ne "FRESH") {
+        Write-Host "  -> Action required: powershell -ExecutionPolicy Bypass -File scripts/package_release.ps1" -ForegroundColor Yellow
+    }
+
     $apkColor = if ($rep.android_apk.status -eq "FRESH") { "Green" } else { "Yellow" }
     Write-Host "Android APK (SoloLedger-mobile)   : $($rep.android_apk.status) ($($rep.android_apk.size_mb) MB, Built=$($rep.android_apk.last_write))" -ForegroundColor $apkColor
     if ($rep.android_apk.stale_files.Count -gt 0) {
@@ -691,6 +740,16 @@ switch ($Action) {
     }
     "bump-version" {
         Invoke-AutoVersionBumpIfNeeded -BumpMode $Bump -ForceAndroid $IncludeAndroid -AsJson $Json
+    }
+    "package" {
+        $pkgScript = Join-Path $RepoRoot "scripts\package_release.ps1"
+        $pkgArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $pkgScript)
+        if ($IncludeMigrationZip) { $pkgArgs += "-IncludeMigrationZip" }
+        if ($Json) { $pkgArgs += "-Json" }
+        & powershell @pkgArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Release packaging failed with exit code $LASTEXITCODE."
+        }
     }
     "verify" {
         Invoke-HarnessVerify

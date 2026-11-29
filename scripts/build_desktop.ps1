@@ -12,7 +12,9 @@ param(
 
     [switch]$SkipVerify,
     [switch]$CreateDesktopShortcut,
-    [switch]$NoVersionBump
+    [switch]$NoVersionBump,
+    [switch]$IncludeMigrationZip,
+    [switch]$SkipZipPackage
 )
 
 $ErrorActionPreference = "Stop"
@@ -61,11 +63,15 @@ if (Test-Path $DistDir) {
     }
 }
 
-$StagingDistDir = Join-Path $BuildDir "dist_staging"
-if (Test-Path $StagingDistDir) {
-    Remove-Item -LiteralPath $StagingDistDir -Recurse -Force -ErrorAction SilentlyContinue
+$StagingDistDir = Join-Path $BuildDir "dist_staging_$PID"
+$WorkPyiDir = Join-Path $BuildDir "pyinstaller_$PID"
+$SpecPyiDir = Join-Path $BuildDir "spec_$PID"
+foreach ($tmpD in @($StagingDistDir, $WorkPyiDir, $SpecPyiDir)) {
+    if (Test-Path $tmpD) {
+        Remove-Item -LiteralPath $tmpD -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -ItemType Directory -Force -Path $tmpD | Out-Null
 }
-New-Item -ItemType Directory -Force -Path $StagingDistDir | Out-Null
 
 $modeFlag = if ($Mode -eq "onefile") { "--onefile" } else { "--onedir" }
 
@@ -81,8 +87,8 @@ $pyiArgs = @(
     "--name", "SoloLedger",
     "--icon", $IconPath,
     "--paths", (Join-Path $RepoRoot "src"),
-    "--specpath", $BuildDir,
-    "--workpath", (Join-Path $BuildDir "pyinstaller"),
+    "--specpath", $SpecPyiDir,
+    "--workpath", $WorkPyiDir,
     "--distpath", $StagingDistDir,
     "--add-data", "${SchemaFile};sql",
     "--add-data", "${BqGraphFile};sql",
@@ -95,6 +101,9 @@ $pyiArgs = @(
 
 & $PyInstallerExe @pyiArgs
 if ($LASTEXITCODE -ne 0) {
+    foreach ($tmpD in @($StagingDistDir, $WorkPyiDir, $SpecPyiDir)) {
+        Remove-Item -LiteralPath $tmpD -Recurse -Force -ErrorAction SilentlyContinue
+    }
     throw "PyInstaller build failed with exit code $LASTEXITCODE."
 }
 
@@ -107,27 +116,30 @@ $StagingExePath = if ($Mode -eq "onefile") {
 if (-not (Test-Path $StagingExePath)) {
     throw "Expected staged executable not found at $StagingExePath"
 }
+if ($Mode -eq "onefile" -and ((Get-Item $StagingExePath).Length -lt 10MB)) {
+    throw "Compiled SoloLedger.exe is abnormally small ($((Get-Item $StagingExePath).Length) bytes)."
+}
 
 if (-not $SkipVerify) {
     Write-Host "[Verify] Running headless self-check on staged SoloLedger.exe..." -ForegroundColor Yellow
     $SmokeJson = Join-Path $BuildDir "desktop_smoke_check.json"
-    if (Test-Path $SmokeJson) {
-        Remove-Item $SmokeJson -Force
-    }
+    $SmokePort = 18765 + ($PID % 500)
+    $SmokeTmp = Join-Path $SpecPyiDir "desktop_smoke_check.json"
     $proc = Start-Process `
         -FilePath $StagingExePath `
-        -ArgumentList "--check-only --port 18765 --check-output `"$SmokeJson`"" `
+        -ArgumentList "--check-only --port $SmokePort --check-output `"$SmokeTmp`"" `
         -WorkingDirectory $RepoRoot `
         -PassThru `
         -Wait
 
-    if ($proc.ExitCode -ne 0 -or -not (Test-Path $SmokeJson)) {
+    if ($proc.ExitCode -ne 0 -or -not (Test-Path $SmokeTmp)) {
         throw "Compiled SoloLedger.exe failed self-check (ExitCode=$($proc.ExitCode))."
     }
-    $smokeData = Get-Content $SmokeJson -Raw -Encoding UTF8 | ConvertFrom-Json
+    $smokeData = Get-Content $SmokeTmp -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($smokeData.status -ne "ok" -or $smokeData.dashboard_status -ne 200) {
         throw "Compiled SoloLedger.exe reported unhealthy status: $($smokeData | ConvertTo-Json -Compress)"
     }
+    Copy-Item -LiteralPath $SmokeTmp -Destination $SmokeJson -Force
     Write-Host "  -> PASSED (Version=v$($smokeData.version), Health=$($smokeData.health_status), Dashboard=$($smokeData.dashboard_status))" -ForegroundColor Green
 }
 
@@ -191,7 +203,9 @@ for ($attempt = 1; $attempt -le 10; $attempt++) {
 if (-not $swapped) {
     throw "Failed to replace $ExePath after 10 attempts (file lock held)."
 }
-Remove-Item -LiteralPath $StagingDistDir -Recurse -Force -ErrorAction SilentlyContinue
+foreach ($tmpD in @($StagingDistDir, $WorkPyiDir, $SpecPyiDir)) {
+    Remove-Item -LiteralPath $tmpD -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 $sizeMb = [Math]::Round((Get-Item $ExePath).Length / 1MB, 2)
 Write-Host "`n[Build Complete] $ExePath (${sizeMb} MB)" -ForegroundColor Green
@@ -216,6 +230,20 @@ if ($DesktopDir -and (Test-Path $DesktopDir)) {
     if ($CreateDesktopShortcut -or (Test-Path $DesktopShortcut)) {
         New-AppShortcut -ShortcutPath $DesktopShortcut -TargetExe $ExePath -WorkDir $RepoRoot -Icon $IconPath
         Write-Host "[Shortcut] Desktop shortcut synced    : $DesktopShortcut" -ForegroundColor Cyan
+    }
+}
+
+if (-not $SkipZipPackage) {
+    $PackageScript = Join-Path $RepoRoot "scripts\package_release.ps1"
+    if (Test-Path $PackageScript) {
+        $pkgArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $PackageScript)
+        if ($IncludeMigrationZip) {
+            $pkgArgs += "-IncludeMigrationZip"
+        }
+        & powershell @pkgArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "Release ZIP packaging failed with exit code $LASTEXITCODE."
+        }
     }
 }
 

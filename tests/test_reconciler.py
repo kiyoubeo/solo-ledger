@@ -103,3 +103,90 @@ def test_reconcile_stage3_force_insert(db_conn):
     row = cur.fetchone()
     assert row["account_code"] == "831"
     assert row["account_name"] == "지급수수료"
+
+
+def test_reconcile_postpaid_card_issuer_and_transit_detail_merge(db_conn):
+    """Verify Hometax issuer row merges 1:1 with postpaid transit/Hi-Pass slip."""
+    cur = db_conn.cursor()
+
+    # 1. Hometax row imported first without approval_no -> upgraded when card statement arrives
+    hometax_bus = ReconcileItem(
+        card_last4="7014",
+        approval_no=None,
+        transacted_at="2026-10-31 12:00:00",
+        merchant_name="주식회사 우리카드",
+        biz_reg_no="1018679070",
+        total_amount=5700,
+        supply_value=5182,
+        vat_amount=518,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r1 = reconcile_single_item(cur, hometax_bus)
+    assert r1["action"] == "inserted"
+    tx_bus_id = r1["tx_id"]
+
+    slip_bus = ReconcileItem(
+        card_last4="7014",
+        approval_no="80198074",
+        transacted_at="2026-10-31 09:10:00",
+        merchant_name="교통-버스 4건",
+        biz_reg_no=None,
+        total_amount=5700,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r2 = reconcile_single_item(cur, slip_bus)
+    assert r2["action"] == "updated"
+    assert r2["tx_id"] == tx_bus_id
+
+    row_bus = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_bus_id,)).fetchone()
+    )
+    assert row_bus["raw_merchant_name"] == "교통-버스 4건"
+    assert row_bus["approval_no"] == "80198074"
+    assert row_bus["biz_reg_no"] == "1018679070"
+    assert row_bus["account_code"] == "812"
+    assert row_bus["vat_deduction_type"] == "NON_DEDUCTIBLE"
+    assert row_bus["non_deduct_reason"] == "PASSENGER_TRANSPORT"
+
+    # 2. Card statement imported first -> preserved when Hometax aggregator row arrives later
+    slip_hipass = ReconcileItem(
+        card_last4="7620",
+        approval_no="80831133",
+        transacted_at="2026-10-21 12:11:00",
+        merchant_name="후불하이패스 1건",
+        biz_reg_no=None,
+        total_amount=3600,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r3 = reconcile_single_item(cur, slip_hipass)
+    assert r3["action"] == "inserted"
+    tx_hp_id = r3["tx_id"]
+
+    hometax_hipass = ReconcileItem(
+        card_last4="7620",
+        approval_no=None,
+        transacted_at="2026-10-21 12:00:00",
+        merchant_name="주식회사 우리카드",
+        biz_reg_no="1018679070",
+        total_amount=3600,
+        supply_value=3273,
+        vat_amount=327,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r4 = reconcile_single_item(cur, hometax_hipass)
+    assert r4["action"] == "updated"
+    assert r4["tx_id"] == tx_hp_id
+
+    row_hp = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_hp_id,)).fetchone()
+    )
+    assert row_hp["raw_merchant_name"] == "후불하이패스 1건"
+    assert row_hp["approval_no"] == "80831133"
+    assert row_hp["biz_reg_no"] == "1018679070"
+    assert row_hp["account_code"] == "822"
+    assert bool(row_hp["is_vehicle_expense"]) is True
+

@@ -10,7 +10,7 @@
   - 기본 SQLite DB: `sololedger_prod.db` (`SOLOLEDGER_DB_PATH`)
   - 인증 헤더 / 환경변수: `SOLOLEDGER_API_KEY` (또는 `X-API-Key`)
   - 텔레그램 봇: `법인전표봇 (@SoloLedgerBot)`
-  - 배포 실행 프로그램: `dist/SoloLedger.exe` (`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`), 모바일 `dist/SoloLedger-mobile.apk`
+  - 배포 실행 프로그램: `dist/SoloLedger-v<버전>-win64.zip` (`dist/SoloLedger-win64-latest.zip`, `dist/SoloLedger.exe`, `SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`), 모바일 `dist/SoloLedger-mobile.apk`
 
 ---
 
@@ -57,7 +57,7 @@
     ```powershell
     powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 bump-version -Bump minor
     ```
-- **데스크톱 배포본(`dist/SoloLedger.exe`) 즉시 재빌드 의무**: `dist/`는 `.gitignore` 대상이므로 소스 커밋만으로는 실행 파일이 갱신되지 않습니다. 번들 대상 파일(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`)을 수정한 경우 반드시 작업 종료 전 아래 명령으로 자동 버전업·재빌드·헤드리스 스모크 검증(`--check-only` 버전 일치 확인) 및 바로가기(`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`) 동기화를 완료해야 합니다:
+- **데스크톱 배포본(`dist/SoloLedger.exe`) 및 압축 패키지(`.zip`) 즉시 재빌드 의무**: `dist/`는 `.gitignore` 대상이므로 소스 커밋만으로는 실행 파일이 갱신되지 않습니다. 배포프로그램은 **압축 파일(`.zip`) 형식**(`dist/SoloLedger-vX.Y.Z-win64.zip`, `dist/SoloLedger-win64-latest.zip`)으로 배포하며, 번들 대상 파일(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`)을 수정한 경우 반드시 작업 종료 전 아래 명령으로 자동 버전업·재빌드·헤드리스 스모크 검증(`--check-only` 버전 일치 확인)·ZIP 압축 패키징(`scripts/package_release.ps1`) 및 바로가기(`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`) 동기화를 완료해야 합니다(원장·`.env` 포함 PC 이전용 ZIP이 함께 필요하면 `-IncludeMigrationZip` 옵션 추가):
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
   ```

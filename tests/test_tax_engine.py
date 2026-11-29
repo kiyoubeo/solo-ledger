@@ -357,4 +357,62 @@ def test_branch_name_false_positives_pg_propagation_guard_and_exempt_sync(db_con
     assert hair_after["non_deduct_reason"] == "PERSONAL_USE"
 
 
+def test_public_transit_fullwidth_taxi_and_memo_override_classification(db_conn, tmp_path):
+    """Verify bus/subway postpaid summaries, fullwidth Kakao T taxi, T-money, and memo override -> 812."""
+    cur = db_conn.cursor()
+
+    for transit_name in (
+        "교통-버스 4건",
+        "교통-지하철 8건",
+        "대중교통 후불정산",
+        "주식회사 티머니모빌리티",
+        "모바일티머니_버스1건",
+        "카카오Ｔ일반택시＿０",
+        "카카오Ｔ택시＿가승인",
+        "일반택시_영세_티머니",
+        "티머니택시(법인)_4",
+    ):
+        res = evaluate_tax_rules(cur, transit_name)
+        assert res["account_code"] == "812", f"{transit_name} should classify as 812 여비교통비"
+        assert res["account_name"] == "여비교통비"
+        assert res["vat_deduction_type"] == "NON_DEDUCTIBLE"
+        assert res["non_deduct_reason"] == "PASSENGER_TRANSPORT"
+        assert res["is_vehicle_expense"] is False
+
+    # Branch names on convenience stores/cafes must NOT false-positive as 812 여비교통비
+    for branch_store in ("씨유 한강버스 뚝섬선착장점", "스타벅스 신분당선강남역점", "ＧＳ２５현대강남대로"):
+        res_store = evaluate_tax_rules(cur, branch_store)
+        assert res_store["account_code"] == "811", f"{branch_store} should stay 811 복리후생비"
+
+    # Kakao Mobility with taxi fare item statement -> 812 여비교통비 (NON_DEDUCTIBLE)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '44347772', '2026-11-17 09:49:00', '주식회사 카카오모빌리티',
+            16400, 14909, 1491, '999', '미분류',
+            'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    taxi_tx_id = int(cur.lastrowid)
+    generate_electronic_statement_for_tx(
+        cur,
+        tx_id=taxi_tx_id,
+        item_name="[주식회사 카카오모빌리티] 택시 운임",
+        archive_dir=tmp_path,
+    )
+    taxi_row = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (taxi_tx_id,)).fetchone()
+    )
+    assert taxi_row["account_code"] == "812"
+    assert taxi_row["account_name"] == "여비교통비"
+    assert taxi_row["vat_deduction_type"] == "NON_DEDUCTIBLE"
+    assert taxi_row["non_deduct_reason"] == "PASSENGER_TRANSPORT"
+
+
+
 

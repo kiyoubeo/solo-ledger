@@ -41,4 +41,4 @@ def test_seed_tax_rules_loaded(db_conn):
     cur = db_conn.cursor()
     cur.execute("SELECT COUNT(*) FROM tax_classification_rules WHERE is_active = 1")
     count = cur.fetchone()[0]
-    assert count == 4
+    assert count == 5
