@@ -35,8 +35,6 @@ def _resolve_project_root(
     if is_frozen:
         exe_dir = Path(executable or sys.executable).resolve().parent
         markers = ("sololedger_prod.db", "sololedger_test.db", ".env", "pyproject.toml")
-        if any((exe_dir / m).exists() for m in markers):
-            return exe_dir
         build_dir_names = {"dist", "build", "release", "bin"}
         if exe_dir.name.lower() in build_dir_names:
             parent_dir = exe_dir.parent
@@ -46,6 +44,8 @@ def _resolve_project_root(
             grandparent_dir = exe_dir.parent.parent
             if any((grandparent_dir / m).exists() for m in markers):
                 return grandparent_dir
+        if any((exe_dir / m).exists() for m in markers):
+            return exe_dir
         return exe_dir
 
     return Path(__file__).resolve().parent.parent.parent
@@ -130,8 +130,15 @@ class Settings:
 
     @property
     def db_path(self) -> str:
+        custom = os.getenv("SOLOLEDGER_DB_PATH")
+        if custom:
+            raw = custom.strip()
+            if raw == ":memory:" or raw.startswith("file:"):
+                return raw
+            p = Path(raw)
+            return str(p if p.is_absolute() else (PROJECT_ROOT / p))
         default_name = "sololedger_test.db" if self.is_test_mode else "sololedger_prod.db"
-        return os.getenv("SOLOLEDGER_DB_PATH", str(PROJECT_ROOT / default_name))
+        return str(PROJECT_ROOT / default_name)
 
     @property
     def api_key(self) -> str:

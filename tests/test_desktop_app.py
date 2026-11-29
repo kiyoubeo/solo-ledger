@@ -48,6 +48,11 @@ def test_frozen_path_resolution_onefile_in_repo_dist(tmp_path: Path) -> None:
     assert resolved_root == repo.resolve()
     assert resolved_bundle == meipass_dir.resolve()
 
+    # Even if stale .db/.env files exist inside repo/dist/, parent repo root still wins
+    (dist_dir / "sololedger_prod.db").write_bytes(b"stale")
+    (dist_dir / ".env").write_text("SOLOLEDGER_ENV=test\n", encoding="utf-8")
+    assert _resolve_project_root(home_env="", frozen=True, executable=str(exe_file)) == repo.resolve()
+
 
 def test_frozen_path_resolution_onedir_and_standalone_isolation(tmp_path: Path) -> None:
     # 1. --onedir inside repo/dist/SoloLedger/SoloLedger.exe

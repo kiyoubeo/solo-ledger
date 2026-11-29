@@ -94,3 +94,4 @@
 | 2026-11-28 | logs/architecture_graph.json, logs/last_verification.json, logs/verification_history.jsonl, src/sololedger/api.py (+4 files) | [feat] 이메일 주문·법인카드 내역 기능 통합 및 네이버페이·카드결제 메일 본문 법인카드 판별 스크롤링 고도화 |
 | 2026-11-28 | docs/USER_MANUAL.html, docs/USER_MANUAL.md, logs/last_verification.json, logs/verification_history.jsonl (+2 files) | [refactor] 대시보드 불필요 테스트·중복 기능 제거 및 조회 필터 2줄 압축 정리 |
 | 2026-11-29 | .env.example, docs/USER_MANUAL.html, docs/USER_MANUAL.md, logs/architecture_graph.json (+6 files) | [feat] 배포(production) 모드 기본 전환, CLI 원장 초기화 보호 가드 추가 및 매뉴얼 갱신 |
+| 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, src/sololedger/config.py, tests/test_desktop_app.py | [fix] 데스크톱 빌드 폴더(dist) 실행 시에도 루트 운영 원장(sololedger_prod.db)으로 고정되도록 경로 해석 보강 |
