@@ -99,3 +99,4 @@
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, tests/conftest.py | [fix] pytest 실행 시 모든 테스트가 임시 격리 DB·아카이브를 사용하도록 autouse 픽스처 적용하여 운영 원장 오염 방지 |
 | 2026-11-29 | .agents/rules/harness-policy.md, .agents/scripts/stop_guard.ps1, .agents/skills/sololedger-harness/SKILL.md, AGENTS.md (+17 files) | [feat] Cloud Run GCS 자동 영속성·콜드스타트 증빙 복원 보강, 원클릭 배포 스크립트(deploy_cloudrun.ps1) 및 배포 산출물 최신화 정책 반영 |
 | 2026-11-29 | .agents/rules/deployment-policy.md, AGENTS.md, GEMINI.md, logs/last_verification.json (+2 files) | [feat] 배포프로그램 관리 에이전트 규칙(AGENTS.md 수칙 4, deployment-policy, deploy-status, stop_guard) 구축 및 GEMINI.md 단일 원본 연동 |
+| 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, scripts/deploy_cloudrun.ps1 | [fix] Cloud Build 기본 컴퓨트 서비스 계정 빌더·로그·스토리지 IAM 권한 자동 부여 보강 |

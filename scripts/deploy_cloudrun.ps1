@@ -207,12 +207,20 @@ $projNumRes = Invoke-Gcloud -Exe $GcloudExe -ArgsList @("projects", "describe", 
 $ProjectNumber = $projNumRes.Output.Trim()
 $RuntimeSa = "${ProjectNumber}-compute@developer.gserviceaccount.com"
 
-Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
-    "projects", "add-iam-policy-binding", $ProjectId,
-    "--member=serviceAccount:$RuntimeSa",
-    "--role=roles/secretmanager.secretAccessor",
-    "--quiet"
-) -Quiet | Out-Null
+foreach ($iamRole in @(
+    "roles/secretmanager.secretAccessor",
+    "roles/cloudbuild.builds.builder",
+    "roles/artifactregistry.writer",
+    "roles/logging.logWriter",
+    "roles/storage.objectAdmin"
+)) {
+    Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
+        "projects", "add-iam-policy-binding", $ProjectId,
+        "--member=serviceAccount:$RuntimeSa",
+        "--role=$iamRole",
+        "--quiet"
+    ) -Quiet | Out-Null
+}
 
 Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
     "storage", "buckets", "add-iam-policy-binding", "gs://$BucketName",
