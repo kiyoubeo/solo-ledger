@@ -2,6 +2,7 @@
 
 import calendar
 import html
+import json
 import re
 import shutil
 import sqlite3
@@ -42,6 +43,25 @@ ACCOUNT_CODE_CATALOG: Dict[str, str] = {
     "900": "경비제외(가지급금/사적사용)",
     "999": "가계정(미분류)",
 }
+
+
+def _record_manual_classification(
+    cursor: sqlite3.Cursor, tx_id: int, account_code: str
+) -> None:
+    """Persist or clear manual user confirmation marker so reapply_rules preserves saved choices."""
+    cursor.execute(
+        "DELETE FROM workflow_checkpoints WHERE tx_id = ? AND graph_name = 'manual_classification'",
+        (tx_id,),
+    )
+    if account_code != "999":
+        cursor.execute(
+            """
+            INSERT INTO workflow_checkpoints (
+                tx_id, graph_name, current_node, status, state_json
+            ) VALUES (?, 'manual_classification', 'user_saved', 'COMPLETED', ?)
+            """,
+            (tx_id, json.dumps({"account_code": account_code}, ensure_ascii=False)),
+        )
 
 
 def update_transaction_classification(
@@ -104,7 +124,12 @@ def update_transaction_classification(
     resolved_memo = (
         raw_memo
         if (raw_memo or "").strip()
-        else generate_default_memo(resolved_code, row["raw_merchant_name"], False)
+        else generate_default_memo(
+            resolved_code,
+            row["raw_merchant_name"],
+            require_memo_prompt=False,
+            allow_uncertain_merchant=True,
+        )
     )
 
     cursor.execute(
@@ -133,6 +158,7 @@ def update_transaction_classification(
             tx_id,
         ),
     )
+    _record_manual_classification(cursor, tx_id, resolved_code)
 
     propagated_count = 0
     can_propagate = (
@@ -199,6 +225,7 @@ def update_transaction_classification(
                     peer["tx_id"],
                 ),
             )
+            _record_manual_classification(cursor, int(peer["tx_id"]), resolved_code)
             _refresh_receipt_archived_filename(cursor, int(peer["tx_id"]))
             propagated_count += 1
 
@@ -285,9 +312,15 @@ def delete_transactions_by_ids(
 _SYSTEM_AUTO_MEMOS = {
     "내장목공사·인테리어 현장 자재 및 공구 구입",
     "인테리어 현장 준공·마감 청소자재 구입",
+    "인테리어·목공사 현장 중기·장비 임대료",
+    "현장 시공자재 및 디자인 샘플 화물 운송료",
+    "도배·내장목공사 시공 기술연수 및 외주용역",
+    "인테리어·내장목공사 현장 시공 외주용역비",
     "사무실 소모품 및 생활잡화 구입",
     "업무용 IT구독·통신·교통 수수료",
     "업무용 IT구독·통신 수수료",
+    "법인카드 알림서비스 수수료",
+    "업무용 우편·등기 발송 수수료",
     "대표자(임직원) 식대 및 복리후생",
     "현장 시공·디자인 업무 식대 및 복리후생",
     "현장 시공 부자재·마감용품 및 사무실 소모품 구입",
@@ -296,6 +329,9 @@ _SYSTEM_AUTO_MEMOS = {
     "디자인·현장 소모품 및 사무용품 구입",
     "인테리어·공간디자인 현장 가구·조명·스타일링 자재 구입",
     "사무용 문구 및 소모품 구입",
+    "사무용 비품 취득",
+    "업무용 보험료(여행자·배상책임 등)",
+    "업무용 도서 구입 및 인쇄",
     "업무용승용차 주유비",
     "차량 주차료",
     "업무용승용차 정비·유지",
@@ -303,6 +339,8 @@ _SYSTEM_AUTO_MEMOS = {
     "업무용승용차 자동차세 납부",
     "업무용 대중교통·여비교통비",
     "대중교통(버스·지하철) 교통카드 이용",
+    "출장·여비 항공권 발권",
+    "출장·여비 선박권 발권",
     "출장·여비 여행플랫폼 수수료",
     "법인 등기부등본·제증명 발급 수수료",
     "사적사용·가사경비 제외 (대표자 가지급금/가수금 정산)",
@@ -345,6 +383,16 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
         """
     )
     confirmed_tx_ids = {int(row[0]) for row in cursor.fetchall()}
+
+    cursor.execute(
+        """
+        SELECT DISTINCT tx_id
+        FROM workflow_checkpoints
+        WHERE graph_name = 'manual_classification' AND status = 'COMPLETED'
+        """
+    )
+    manually_confirmed_tx_ids = {int(row[0]) for row in cursor.fetchall()}
+    confirmed_tx_ids |= manually_confirmed_tx_ids
 
     cursor.execute(
         """
@@ -393,7 +441,7 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
 
         if not has_confirmed_evidence and not has_user_custom_memo:
             if rule_eval["account_code"] == "999" and cur_code != "999":
-                if is_uncertain_item_merchant(m_name) or cur_code != "811":
+                if is_uncertain_item_merchant(m_name):
                     should_reclassify = True
             elif rule_eval["account_code"] != "999":
                 if cur_code == "999" or (
@@ -506,7 +554,13 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
             should_reclassify and not has_user_custom_memo
         ):
             req_prompt = bool(rule_eval.get("require_memo_prompt", False))
-            auto_memo = generate_default_memo(new_code, m_name, req_prompt)
+            allow_uncertain = tx_id in manually_confirmed_tx_ids
+            auto_memo = generate_default_memo(
+                new_code,
+                m_name,
+                False if allow_uncertain else req_prompt,
+                allow_uncertain_merchant=allow_uncertain,
+            )
             if auto_memo and auto_memo != cur_memo:
                 cursor.execute(
                     """
@@ -2768,10 +2822,13 @@ def render_dashboard_html(
             <option value="811">811 복리후생비</option>
             <option value="812">812 여비교통비</option>
             <option value="813">813 기업업무추진비</option>
+            <option value="821">821 보험료</option>
             <option value="822">822 차량유지비</option>
+            <option value="826">826 도서인쇄비</option>
             <option value="830">830 소모품비</option>
             <option value="831">831 지급수수료</option>
             <option value="212">212 비품</option>
+            <option value="900">900 경비제외(가지급금/사적사용)</option>
           </select>
           <input type="text" id="wf-resume-memo" style="width:180px;" placeholder="소명 적요 입력" />
           <button id="btn-resume-wf-graph" class="secondary"
@@ -3449,18 +3506,33 @@ def render_dashboard_html(
     async function saveAccountListTx(txId) {{
       const memoInput = document.getElementById('acc-list-memo-' + txId);
       const accSelect = document.getElementById('acc-list-code-' + txId);
+      const accVal = accSelect && accSelect.value ? accSelect.value : '';
+      const memoVal = memoInput && memoInput.value ? memoInput.value.trim() : '';
+      if (accVal === '813' && !memoVal) {{
+        window.alert(
+          '기업업무추진비(813 접대비)는 거래처·참석자 소명 입력이 필수입니다.\\n'
+          + '적요란에 참석자명을 입력한 뒤 저장해 주세요.'
+        );
+        if (memoInput) memoInput.focus();
+        return;
+      }}
       const bodyObj = {{}};
       if (memoInput) {{
         bodyObj.counterparty_info = memoInput.value;
       }}
-      if (accSelect && accSelect.value) {{
-        bodyObj.account_code = accSelect.value;
+      if (accVal) {{
+        bodyObj.account_code = accVal;
       }}
-      await fetch('/api/v1/transactions/' + txId, {{
+      const res = await fetch('/api/v1/transactions/' + txId, {{
         method: 'PATCH',
         headers: API_HEADERS,
         body: JSON.stringify(bodyObj)
       }});
+      if (!res.ok) {{
+        const err = await res.json().catch(() => ({{}}));
+        window.alert('전표 저장 실패: ' + (err.detail || res.status));
+        return;
+      }}
       window.location.reload();
     }}
     function selectQuarterRange(val) {{
@@ -3571,15 +3643,35 @@ def render_dashboard_html(
       const memoInput = document.getElementById('memo-' + txId);
       const accSelect = document.getElementById('acc-' + txId);
       if (!memoInput) return;
-      const bodyObj = {{ counterparty_info: memoInput.value }};
-      if (accSelect && accSelect.value) {{
-        bodyObj.account_code = accSelect.value;
+      const accVal = accSelect && accSelect.value ? accSelect.value : '';
+      const memoVal = memoInput.value ? memoInput.value.trim() : '';
+      if (accVal === '999' && !memoVal) {{
+        window.alert('먼저 저장할 계정과목(예: 501 원재료비, 811 복리후생비 등)을 선택해 주세요.');
+        if (accSelect) accSelect.focus();
+        return;
       }}
-      await fetch('/api/v1/transactions/' + txId, {{
+      if (accVal === '813' && !memoVal) {{
+        window.alert(
+          '기업업무추진비(813 접대비)는 거래처·참석자 소명 입력이 필수입니다.\\n'
+          + '[품목 / 참석자 소명] 칸에 참석자명을 입력한 뒤 저장해 주세요.'
+        );
+        memoInput.focus();
+        return;
+      }}
+      const bodyObj = {{ counterparty_info: memoInput.value }};
+      if (accVal) {{
+        bodyObj.account_code = accVal;
+      }}
+      const res = await fetch('/api/v1/transactions/' + txId, {{
         method: 'PATCH',
         headers: API_HEADERS,
         body: JSON.stringify(bodyObj)
       }});
+      if (!res.ok) {{
+        const err = await res.json().catch(() => ({{}}));
+        window.alert('전표 저장 실패: ' + (err.detail || res.status));
+        return;
+      }}
       window.location.reload();
     }}
     async function excludeTxPersonal(txId) {{
@@ -3632,8 +3724,15 @@ def render_dashboard_html(
       const memoEl = document.getElementById('bulk-memo-input');
       const accCode = accEl ? accEl.value : '900';
       const memoTxt = memoEl ? String(memoEl.value || '').trim() : '';
+      if (accCode === '813' && !memoTxt) {{
+        window.alert(
+          '기업업무추진비(813 접대비) 일괄 저장 시에는 [일괄 적요 입력] 칸에 거래처·참석자를 입력해 주세요.'
+        );
+        if (memoEl) memoEl.focus();
+        return;
+      }}
       const txIds = selected.map((el) => parseInt(el.value, 10)).filter((n) => n > 0);
-      await fetch('/api/v1/transactions/bulk-update', {{
+      const res = await fetch('/api/v1/transactions/bulk-update', {{
         method: 'POST',
         headers: API_HEADERS,
         body: JSON.stringify({{
@@ -3643,6 +3742,11 @@ def render_dashboard_html(
           apply_to_same_merchant: false
         }})
       }});
+      if (!res.ok) {{
+        const err = await res.json().catch(() => ({{}}));
+        window.alert('일괄 저장 실패: ' + (err.detail || res.status));
+        return;
+      }}
       window.location.reload();
     }}
     async function bulkExcludeSelectedPending() {{

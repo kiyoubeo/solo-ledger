@@ -464,3 +464,136 @@ def test_daiso_reapply_upgrades_unclassified_ledger_rows_to_501(db_conn):
         assert row["non_deduct_reason"] is None
         assert row["counterparty_info"] == "내장목공사·인테리어 현장 자재 및 공구 구입"
 
+
+def test_manual_save_uncertain_merchants_auto_memo_and_reapply_preservation(db_conn):
+    """Verify manual save of 501/811/812 on PG/marts fills default memo, exits pending, and survives reapply."""
+    from sololedger.dashboard import (
+        build_dashboard_summary,
+        bulk_update_transactions,
+        update_transaction_classification,
+    )
+
+    cur = db_conn.cursor()
+
+    # 1. Mart/mall food tenants & municipal management corps are NOT treated as uncertain marts
+    for cafe_or_food in (
+        "바나프레소 롯데마트 서초점",
+        "바나프레소\u3000롯데마트",
+        "브라운돈까스(롯데마트 서초점)",
+    ):
+        assert is_uncertain_item_merchant(cafe_or_food) is False
+        eval_res = evaluate_tax_rules(cur, cafe_or_food)
+        assert eval_res["account_code"] == "811"
+
+    assert is_uncertain_item_merchant("서울특별시성동구도시관리공단") is False
+    assert is_uncertain_item_merchant("서울특별시성동구도시") is False
+    assert is_uncertain_item_merchant("서울특별시") is True
+    assert evaluate_tax_rules(cur, "서울특별시성동구도시관리공단")["account_code"] == "822"
+
+    # 2. Insert PG, mart, unknown-merchant, and entertainment rows in 2026-11
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES
+            ('2949', '50100001', '2026-11-04 14:48:00', '네이버페이',
+             641644, 583313, 58331, '999', '미분류', 'PENDING', NULL, 'SMS_ONLY'),
+            ('2949', '50100002', '2026-11-20 17:17:00', '쿠팡\u3000주식회사',
+             28700, 26091, 2609, '999', '미분류', 'PENDING', NULL, 'SMS_ONLY'),
+            ('2949', '50100003', '2026-11-21 18:00:00', '쿠팡\u3000주식회사',
+             15000, 13636, 1364, '999', '미분류', 'PENDING', NULL, 'SMS_ONLY'),
+            ('2949', '50100004', '2026-11-15 12:00:00', '롯데쇼핑(주) 롯데마트 서초점',
+             38960, 35418, 3542, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'),
+            ('2949', '81100001', '2026-11-16 12:00:00', '（주）이마트',
+             15140, 13764, 1376, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'),
+            ('2949', '50100005', '2026-11-18 10:00:00', '알수없는특수자재상사',
+             55000, 50000, 5000, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'),
+            ('2949', '81300001', '2026-11-19 20:00:00', '미상라운지',
+             88000, 80000, 8000, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED')
+        """
+    )
+    id_map = {
+        r["approval_no"]: int(r["tx_id"])
+        for r in cur.execute("SELECT tx_id, approval_no FROM card_transactions").fetchall()
+    }
+
+    # Manual save of 501 원재료비 with empty memo on NaverPay, Coupang (#1), and LotteMart
+    for app_no in ("50100001", "50100002", "50100004"):
+        upd = update_transaction_classification(
+            cur,
+            tx_id=id_map[app_no],
+            account_code="501",
+            counterparty_info="",
+            apply_to_same_merchant=True,
+        )
+        assert upd["account_code"] == "501"
+        assert upd["account_name"] == "원재료비"
+        assert upd["vat_deduction_type"] == "DEDUCTIBLE"
+        assert upd["counterparty_info"] == "내장목공사·인테리어 현장 자재 및 공구 구입"
+        assert upd["propagated_merchant_count"] == 0
+
+    # Sibling Coupang row (#2) must remain untouched as 999 미분류
+    cp_sibling = dict(
+        cur.execute(
+            "SELECT * FROM card_transactions WHERE tx_id = ?", (id_map["50100003"],)
+        ).fetchone()
+    )
+    assert cp_sibling["account_code"] == "999"
+    assert cp_sibling["counterparty_info"] is None
+
+    # Manual save of 811 복리후생비 with empty memo on Emart
+    upd_emart = update_transaction_classification(
+        cur, tx_id=id_map["81100001"], account_code="811", counterparty_info=""
+    )
+    assert upd_emart["account_code"] == "811"
+    assert upd_emart["counterparty_info"] == "현장 시공·디자인 업무 식대 및 복리후생"
+
+    # Bulk update (apply_to_same_merchant=False) of 501 원재료비 on unknown merchant
+    bulk_res = bulk_update_transactions(
+        cur,
+        tx_ids=[id_map["50100005"]],
+        account_code="501",
+        counterparty_info=None,
+        apply_to_same_merchant=False,
+    )
+    assert bulk_res["updated_count"] == 1
+
+    # Manual save of 813 기업업무추진비 with empty memo still requires attendee input
+    upd_ent = update_transaction_classification(
+        cur, tx_id=id_map["81300001"], account_code="813", counterparty_info=""
+    )
+    assert upd_ent["account_code"] == "813"
+    assert upd_ent["vat_deduction_type"] == "NON_DEDUCTIBLE"
+    assert upd_ent["counterparty_info"] is None
+
+    # Dashboard pending list: saved 501 & 811 rows must exit pending_transactions immediately
+    summary = build_dashboard_summary(cur, year_month="202611")
+    pending_ids = {int(p["tx_id"]) for p in summary["pending_transactions"]}
+    for completed_key in ("50100001", "50100002", "50100004", "81100001", "50100005"):
+        assert id_map[completed_key] not in pending_ids
+    assert id_map["50100003"] in pending_ids  # Unsaved Coupang sibling
+    assert id_map["81300001"] in pending_ids  # 813 missing attendee
+
+    # Reapply rules ('스마트 자동분류 실행') must NOT wipe manually saved 501 / 811 rows back to 999
+    reapply_tax_rules_to_ledger(cur)
+    for app_no in ("50100001", "50100002", "50100004", "50100005"):
+        after_row = dict(
+            cur.execute(
+                "SELECT * FROM card_transactions WHERE tx_id = ?", (id_map[app_no],)
+            ).fetchone()
+        )
+        assert after_row["account_code"] == "501"
+        assert after_row["account_name"] == "원재료비"
+        assert after_row["counterparty_info"] == "내장목공사·인테리어 현장 자재 및 공구 구입"
+
+    emart_after = dict(
+        cur.execute(
+            "SELECT * FROM card_transactions WHERE tx_id = ?", (id_map["81100001"],)
+        ).fetchone()
+    )
+    assert emart_after["account_code"] == "811"
+    assert emart_after["counterparty_info"] == "현장 시공·디자인 업무 식대 및 복리후생"
+
+

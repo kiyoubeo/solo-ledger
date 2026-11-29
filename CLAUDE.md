@@ -108,3 +108,4 @@
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl | [feat] 배포프로그램 자동 ZIP 압축 패키징(package_release.ps1, 클린/풀마이그레이션 2종)·PID 격리 빌드 가드 및 여비교통비(812) 세무분류 반영 |
 | 2026-11-29 | .agents/rules/deployment-policy.md, AGENTS.md, android/app/build.gradle.kts, deploy/cloudrun.yaml (+16 files) | [feat] PC·클라우드 실시간 버전·원장 양방향 동기화(v1.5.4) 구현 및 Cloud Run·모바일 배포 일괄 최신화 |
 | 2026-11-29 | deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl, pyproject.toml (+6 files) | [feat] 다이소 결제 내역 자재 구입(501 원재료비) 자동 분류 전환 및 기존 전표 일괄 반영 |
+| 2026-11-29 | android/app/build.gradle.kts, android/app/src/main/kotlin/kr/sololedger/mobile/data/SoloLedgerModels.kt, android/app/src/test/kotlin/kr/sololedger/mobile/SoloLedgerMobileUnitTest.kt, deploy/cloudrun.yaml (+8 files) | [fix] 수동 저장 시 표준 적요 자동 채움·스마트 자동분류 보존 보강 및 지점명·공단명 오판·모바일 계정 동기화 |

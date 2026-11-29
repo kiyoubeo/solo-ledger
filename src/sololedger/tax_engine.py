@@ -108,7 +108,7 @@ _BUILTIN_UNCERTAIN_ITEM_RE = re.compile(
     re.IGNORECASE,
 )
 _BUILTIN_VEHICLE_EXTRA_RE = re.compile(
-    r"(샤인에너비스|영원석유|삼성에너지|제트라인모터스|아마노코리아|시설관리공단|단지\s*관리단)",
+    r"(샤인에너비스|영원석유|삼성에너지|제트라인모터스|아마노코리아|시설관리공단|도시관리공단|관리공단|단지\s*관리단)",
     re.IGNORECASE,
 )
 _BUILTIN_ENTERTAINMENT_RE = re.compile(
@@ -133,6 +133,7 @@ _BUILTIN_SERVICE_FEE_RE = re.compile(
 )
 _BUILTIN_RESTAURANT_RE = re.compile(
     r"(대게|횟집|해물|초밥|스시|식당|맛집|이마트24|GS25|지에스\(GS\)25|지에스25|롯데리아|카페인클럽|"
+    r"바나프레소|돈까스|돈카츠|토스트|오리불고기|추어탕|삼계탕|잔치국수|"
     r"쿠팡이츠|지코바|떡볶이|엘리시안|KFC|꼬막|고칸|감자탕|김가네|바나타이거|소하계|아이스크림|은행골|호코|"
     r"골목집|밀촌손칼국수|칼국수|보쌈|부대찌개|김치찌개|왕갈비탕|곰탕|순대|깍두기|냉면|쌀국수|만두|쭈꾸미|"
     r"수육|낙지|닭갈비|대패|고등어|아웃백|파리바게트|파리바게뜨|르봉뺑|롯데지알에스|비케이알|"
@@ -163,6 +164,23 @@ _BUILTIN_CVS_FOOD_BRANCH_GUARD_RE = re.compile(
     r"파리바게|뚜레쥬르|베이커리|김밥|분식|치킨|피자|씨유|CU|GS25|세븐일레븐|이마트24|미니스톱)",
     re.IGNORECASE,
 )
+_UNCERTAIN_FOOD_TENANT_GUARD_RE = re.compile(
+    r"(커피|카페|프레소|바나프레소|컴포즈|메가엠지씨|메가커피|스타벅스|투썸|이디야|빽다방|더벤티|할리스|폴바셋|"
+    r"파스쿠찌|파리바게|뚜레쥬르|베이커리|성심당|도넛|던킨|배스킨라빈스|설빙|"
+    r"돈까스|돈카츠|카츠|식당|김밥|분식|떡볶이|토스트|치킨|피자|버거|맥도날드|롯데리아|맘스터치|서브웨이|샐러디|"
+    r"국수|칼국수|냉면|짬뽕|짜장|초밥|스시|우동|라멘|국밥|해장국|삼계탕|추어탕|갈비|삼겹|불고기)",
+    re.IGNORECASE,
+)
+_PG_GATEWAY_GUARD_RE = re.compile(
+    r"(쿠팡(?!이츠)|네이버페이|네이버파이낸셜|카카오페이|토스페이먼츠|이니시스|나이스페이|"
+    r"NHNKCP|엔에이치엔케이씨피|케이에스넷|KSNET|스마트로|페이코|PAYCO|스마일페이|"
+    r"11번가|십일번가|지마켓|옥션|알리익스프레스|\(주\)\s*다날)",
+    re.IGNORECASE,
+)
+_MUNICIPAL_FACILITY_GUARD_RE = re.compile(
+    r"(시설관리공단|도시관리공단|관리공단|구도시$)",
+    re.IGNORECASE,
+)
 
 
 def is_uncertain_item_merchant(merchant_name: Optional[str]) -> bool:
@@ -181,7 +199,9 @@ def is_uncertain_item_merchant(merchant_name: Optional[str]) -> bool:
         or "연회비" in m_txt
     ):
         return False
-    if "시설관리공단" in m_txt:
+    if _MUNICIPAL_FACILITY_GUARD_RE.search(m_txt):
+        return False
+    if _UNCERTAIN_FOOD_TENANT_GUARD_RE.search(m_txt) and not _PG_GATEWAY_GUARD_RE.search(m_txt):
         return False
     return bool(_BUILTIN_UNCERTAIN_ITEM_RE.search(m_txt))
 
@@ -550,11 +570,13 @@ def generate_default_memo(
     account_code: str,
     merchant_name: str,
     require_memo_prompt: bool = False,
+    allow_uncertain_merchant: bool = False,
 ) -> Optional[str]:
-    """Generate a standard accounting memo ONLY for clear single-purpose business categories.
+    """Generate a standard accounting memo for single-purpose categories or explicit manual saves.
 
-    Returns None for unclassified (999), entertainment (813), or uncertain-item merchants
-    so unknown purchase items are never fabricated.
+    Returns None for unclassified (999), entertainment (813), or automatic evaluation of
+    uncertain-item merchants (when allow_uncertain_merchant=False) so unknown items are not
+    fabricated during background ingestion.
     """
     if account_code == "900":
         return "사적사용·가사경비 제외 (대표자 가지급금/가수금 정산)"
@@ -564,7 +586,7 @@ def generate_default_memo(
         return None
 
     m_name = _normalize_merchant_text(merchant_name)
-    if is_uncertain_item_merchant(m_name):
+    if not allow_uncertain_merchant and is_uncertain_item_merchant(m_name):
         return None
 
     if account_code == "501":
@@ -584,7 +606,10 @@ def generate_default_memo(
             return "하이패스 통행료"
         if "자동차세" in m_name:
             return "업무용승용차 자동차세 납부"
-        if any(k in m_name for k in ("주차", "파크", "파킹", "아마노", "시설관리공단", "관리단")):
+        if any(
+            k in m_name
+            for k in ("주차", "파크", "파킹", "아마노", "시설관리공단", "도시관리공단", "관리공단", "관리단")
+        ):
             return "차량 주차료"
         if any(k in m_name for k in ("정비", "스피드메이트", "오토큐", "모터스", "타이어", "세차")):
             return "업무용승용차 정비·유지"

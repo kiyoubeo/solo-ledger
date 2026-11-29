@@ -1,5 +1,6 @@
 package kr.sololedger.mobile
 
+import kr.sololedger.mobile.data.LedgerTransaction
 import kr.sololedger.mobile.data.SoloLedgerCatalog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +8,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SoloLedgerMobileUnitTest {
+  @Test
+  fun catalogAccountsAlignWithBackendAccountCatalog() {
+    val codes = SoloLedgerCatalog.accounts.map { it.code }
+    assertEquals(
+      listOf("501", "511", "811", "812", "813", "821", "822", "826", "830", "831", "212", "900", "999"),
+      codes,
+    )
+    val excludedTx =
+      LedgerTransaction(
+        txId = 1,
+        cardLast4 = "2949",
+        cardLabel = "우리법인(2949)",
+        approvalNo = null,
+        transactedAt = "2026-11-29 12:00:00",
+        rawMerchantName = "사적사용가맹점",
+        bizRegNo = null,
+        totalAmount = 10000,
+        supplyValue = 9091,
+        vatAmount = 909,
+        accountCode = "900",
+        accountName = "경비제외",
+        vatDeductionType = "NON_DEDUCTIBLE",
+        nonDeductReason = "PERSONAL_USE",
+        counterpartyInfo = null,
+        reconcileStatus = "SMS_ONLY",
+        archivedFileName = null,
+      )
+    assertFalse(excludedTx.needsAttention)
+  }
   @Test
   fun normalizeServerUrlAddsHttpAndStripsTrailingSlash() {
     assertEquals("http://100.64.0.10:8000", SoloLedgerCatalog.normalizeServerUrl("100.64.0.10:8000/"))

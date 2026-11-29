@@ -20,7 +20,7 @@ spec:
       timeoutSeconds: 300
       containers:
         - name: sololedger-api
-          image: asia-northeast3-docker.pkg.dev/PROJECT_ID/sololedger/sololedger-api:v1.5.5
+          image: asia-northeast3-docker.pkg.dev/PROJECT_ID/sololedger/sololedger-api:v1.5.6
           ports:
             - containerPort: 8000
           resources:

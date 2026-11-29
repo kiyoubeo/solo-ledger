@@ -15,15 +15,18 @@ data class TaxAccountOption(
 object SoloLedgerCatalog {
   val accounts: List<TaxAccountOption> =
     listOf(
+      TaxAccountOption("501", "원재료비", "인테리어·시공 자재 및 공구 (공제)"),
+      TaxAccountOption("511", "외주용역비", "현장 시공·장비·용역비 (공제)"),
       TaxAccountOption("811", "복리후생비", "임직원 식대·음료 (공제)"),
-      TaxAccountOption("813", "기업업무추진비", "거래처 접대·선물 (불공제)"),
-      TaxAccountOption("830", "소모품비", "사무용품·전산소모품 (공제)"),
+      TaxAccountOption("812", "여비교통비", "출장·KTX·대중교통 (불공제)"),
+      TaxAccountOption("813", "기업업무추진비", "거래처 접대·선물 (불공제·참석자 필수)"),
+      TaxAccountOption("821", "보험료", "보증·손해보험료 (면세)"),
       TaxAccountOption("822", "차량유지비", "주유·주차·정비 (불공제·1500만 한도)"),
-      TaxAccountOption("812", "여비교통비", "출장·KTX·대중교통"),
-      TaxAccountOption("814", "통신비", "인터넷·우편·클라우드"),
-      TaxAccountOption("826", "도서인쇄비", "서적·인쇄·전자책"),
-      TaxAccountOption("831", "지급수수료", "세무기장·SaaS·인증수수료"),
+      TaxAccountOption("826", "도서인쇄비", "서적·인쇄·전자책 (공제)"),
+      TaxAccountOption("830", "소모품비", "사무용품·전산소모품 (공제)"),
+      TaxAccountOption("831", "지급수수료", "세무기장·SaaS·우편·인증수수료"),
       TaxAccountOption("212", "비품", "노트북·모니터 등 자산"),
+      TaxAccountOption("900", "경비제외", "사적사용·가지급금 정산 (불공제)"),
       TaxAccountOption("999", "가계정(미분류)", "확인 및 소명 필요"),
     )
 
@@ -130,7 +133,7 @@ data class LedgerTransaction(
   val archivedFileName: String?,
 ) {
   val needsAttention: Boolean
-    get() = accountCode == "999" || counterpartyInfo.isNullOrBlank()
+    get() = accountCode == "999" || (accountCode != "900" && counterpartyInfo.isNullOrBlank())
 }
 
 data class DashboardSummary(
