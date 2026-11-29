@@ -11,7 +11,8 @@ param(
     [string]$Mode = "onefile",
 
     [switch]$SkipVerify,
-    [switch]$CreateDesktopShortcut
+    [switch]$CreateDesktopShortcut,
+    [switch]$NoVersionBump
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,6 +35,16 @@ if (-not (Test-Path $PyInstallerExe)) {
 if (-not (Test-Path $IconPath)) {
     Write-Host "[SoloLedger Desktop] Generating application icon..." -ForegroundColor Cyan
     & $PythonExe "scripts\generate_icon.py"
+}
+
+if (-not $NoVersionBump) {
+    $HarnessScript = Join-Path $RepoRoot "scripts\harness.ps1"
+    if (Test-Path $HarnessScript) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $HarnessScript bump-version -Bump auto
+        if ($LASTEXITCODE -ne 0) {
+            throw "Automatic version sync check failed during desktop build."
+        }
+    }
 }
 
 Write-Host "==========================================================" -ForegroundColor Cyan

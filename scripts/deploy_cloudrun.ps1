@@ -388,6 +388,28 @@ Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
     "--quiet"
 ) | Out-Null
 
+Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
+    "run", "services", "add-iam-policy-binding", $ServiceName,
+    "--region=$Region",
+    "--project=$ProjectId",
+    "--member=serviceAccount:$RuntimeSa",
+    "--role=roles/run.invoker",
+    "--quiet"
+) -Quiet | Out-Null
+
+$publicBind = Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
+    "run", "services", "add-iam-policy-binding", $ServiceName,
+    "--region=$Region",
+    "--project=$ProjectId",
+    "--member=allUsers",
+    "--role=roles/run.invoker",
+    "--quiet"
+) -Quiet -AllowFailure
+$isPublicInvoker = ($publicBind.Code -eq 0)
+if (-not $isPublicInvoker) {
+    Write-Host "      -> Note: Organization Policy restricts 'allUsers'. IAM/OIDC Invoker auth is active." -ForegroundColor Yellow
+}
+
 $urlRes = Invoke-Gcloud -Exe $GcloudExe -ArgsList @(
     "run", "services", "describe", $ServiceName,
     "--region=$Region",
@@ -437,6 +459,8 @@ if (-not $SkipScheduler) {
                     "--time-zone=Asia/Seoul",
                     "--uri=$($job.Uri)",
                     "--http-method=POST",
+                    "--oidc-service-account-email=$RuntimeSa",
+                    "--oidc-token-audience=$ServiceUrl",
                     "--update-headers=Content-Type=application/json,X-CloudScheduler-Secret=$schedSecret",
                     "--message-body-from-file=$bodyTmp",
                     "--quiet"
@@ -451,6 +475,8 @@ if (-not $SkipScheduler) {
                     "--time-zone=Asia/Seoul",
                     "--uri=$($job.Uri)",
                     "--http-method=POST",
+                    "--oidc-service-account-email=$RuntimeSa",
+                    "--oidc-token-audience=$ServiceUrl",
                     "--headers=Content-Type=application/json,X-CloudScheduler-Secret=$schedSecret",
                     "--message-body-from-file=$bodyTmp",
                     "--quiet"
@@ -467,8 +493,17 @@ if (-not $SkipScheduler) {
 
 # Live HTTPS Verification
 Write-Host "`n[Verify] Probing live Cloud Run service..." -ForegroundColor Yellow
-$healthResp = Invoke-RestMethod -Uri "$ServiceUrl/health" -Method Get -TimeoutSec 30
-$summaryResp = Invoke-RestMethod -Uri "$ServiceUrl/api/v1/dashboard/summary" -Method Get -Headers @{ "X-API-Key" = $apiKey } -TimeoutSec 30
+$probeHeaders = @{ "X-API-Key" = $apiKey }
+if (-not $isPublicInvoker) {
+    $tokRes = Invoke-Gcloud -Exe $GcloudExe -ArgsList @("auth", "print-identity-token", "--quiet") -Quiet
+    $probeHeaders["Authorization"] = "Bearer $($tokRes.Output.Trim())"
+}
+$healthResp = Invoke-RestMethod -Uri "$ServiceUrl/health" -Method Get -Headers $probeHeaders -TimeoutSec 30
+$summaryResp = Invoke-RestMethod -Uri "$ServiceUrl/api/v1/dashboard/summary" -Method Get -Headers $probeHeaders -TimeoutSec 30
+$restoredTotal = 0
+if ($summaryResp.monthly_periods) {
+    $restoredTotal = ($summaryResp.monthly_periods | Measure-Object -Property tx_count -Sum).Sum
+}
 
 Write-Host "==========================================================" -ForegroundColor Green
 Write-Host " [DEPLOYMENT COMPLETE]" -ForegroundColor Green
@@ -476,6 +511,6 @@ Write-Host " Cloud Run URL      : $ServiceUrl" -ForegroundColor Cyan
 Write-Host " Dashboard Login    : $ServiceUrl/dashboard" -ForegroundColor Cyan
 Write-Host " Android APK URL    : $ServiceUrl/download/apk" -ForegroundColor Cyan
 Write-Host " Health Check       : $($healthResp.status) (v$($healthResp.version))" -ForegroundColor Green
-Write-Host " Restored Tx Count  : $($summaryResp.total_count) transactions" -ForegroundColor Green
+Write-Host " Restored Tx Count  : $restoredTotal transactions" -ForegroundColor Green
 Write-Host " Credentials Saved  : $EnvFile (SOLOLEDGER_API_KEY & SOLOLEDGER_CLOUD_URL)" -ForegroundColor Yellow
 Write-Host "==========================================================" -ForegroundColor Green

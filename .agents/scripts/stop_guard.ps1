@@ -1,4 +1,4 @@
-# Stop hook: Ensures all edits are verified, logged, committed, pushed, and deployed binaries are kept fresh & isolated
+# Stop hook: Ensures all edits are verified, logged, committed, pushed, version-synced, and deployed binaries are kept fresh & isolated
 $ErrorActionPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -21,6 +21,16 @@ try {
     $hasUncommitted = (-not [string]::IsNullOrWhiteSpace(($dirty | Out-String)))
     $hasUnpushed = ($branchStatus -match "\[ahead\s+\d+\]")
 
+    # Read active source version
+    $InitFile = Join-Path $RepoRoot "src\sololedger\__init__.py"
+    $codeVersion = ""
+    if (Test-Path $InitFile) {
+        $initRaw = Get-Content -Raw -Encoding UTF8 $InitFile
+        if ($initRaw -match '(?m)^__version__\s*=\s*["'']([^"'']+)["'']') {
+            $codeVersion = $Matches[1].Trim()
+        }
+    }
+
     # Deployment Program Guard:
     # 1) No stray .db / .env runtime state files inside dist/
     $DistDir = Join-Path $RepoRoot "dist"
@@ -31,9 +41,10 @@ try {
         } | ForEach-Object { $_.Name })
     }
 
-    # 2) dist/SoloLedger.exe must not be older than desktop bundle inputs
+    # 2) dist/SoloLedger.exe must not be older than desktop bundle inputs AND must match __version__
     $ExePath = Join-Path $DistDir "SoloLedger.exe"
     $staleExeSources = @()
+    $exeVersionMismatch = ""
     if (Test-Path $ExePath) {
         $exeTime = (Get-Item $ExePath).LastWriteTime
         $bundleCandidates = @()
@@ -48,6 +59,16 @@ try {
             }
         }
         $staleExeSources = @($bundleCandidates | Where-Object { $_.LastWriteTime -gt $exeTime } | ForEach-Object { $_.Name } | Select-Object -Unique)
+
+        $SmokeFile = Join-Path $RepoRoot "build\desktop_smoke_check.json"
+        if ($codeVersion -and (Test-Path $SmokeFile)) {
+            try {
+                $smokeObj = Get-Content -Raw -Encoding UTF8 $SmokeFile | ConvertFrom-Json
+                if ($smokeObj.version -and ($smokeObj.version -ne $codeVersion)) {
+                    $exeVersionMismatch = "exe=v$($smokeObj.version) != source=v$codeVersion"
+                }
+            } catch {}
+        }
     }
 
     # 3) If HEAD commit touched android/, dist/SoloLedger-mobile.apk must be up to date with those files
@@ -75,9 +96,9 @@ try {
     } elseif ($strayDistFiles.Count -gt 0) {
         $joinedStray = ($strayDistFiles -join ", ")
         $guardReason = "[SoloLedger Deploy Guard] Stray runtime DB/.env file(s) detected inside dist/ ($joinedStray). Remove stray files in dist/ or run scripts/build_desktop.ps1 so dist/ remains isolated from production ledger."
-    } elseif ($staleExeSources.Count -gt 0) {
-        $joinedStale = (($staleExeSources | Select-Object -First 5) -join ", ")
-        $guardReason = "[SoloLedger Deploy Guard] Deployed desktop binary dist/SoloLedger.exe is STALE relative to modified runtime files ($joinedStale). Run: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 to rebuild, smoke-check, and sync shortcuts before ending the turn."
+    } elseif ($staleExeSources.Count -gt 0 -or (-not [string]::IsNullOrWhiteSpace($exeVersionMismatch))) {
+        $detail = if ($exeVersionMismatch) { $exeVersionMismatch } else { (($staleExeSources | Select-Object -First 5) -join ", ") }
+        $guardReason = "[SoloLedger Deploy Guard] Deployed desktop binary dist/SoloLedger.exe is STALE ($detail). Run: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 to rebuild v$codeVersion, smoke-check, and sync shortcuts before ending the turn."
     } elseif ($staleApkFiles.Count -gt 0) {
         $joinedApk = (($staleApkFiles | Select-Object -First 4) -join ", ")
         $guardReason = "[SoloLedger Deploy Guard] Android sources changed ($joinedApk) without updating dist/SoloLedger-mobile.apk. Build assembleDebug via .\android\gradlew.bat -p android assembleDebug and copy APK to dist/SoloLedger-mobile.apk before ending the turn."

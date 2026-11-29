@@ -101,3 +101,4 @@
 | 2026-11-29 | .agents/rules/deployment-policy.md, AGENTS.md, GEMINI.md, logs/last_verification.json (+2 files) | [feat] 배포프로그램 관리 에이전트 규칙(AGENTS.md 수칙 4, deployment-policy, deploy-status, stop_guard) 구축 및 GEMINI.md 단일 원본 연동 |
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, scripts/deploy_cloudrun.ps1 | [fix] Cloud Build 기본 컴퓨트 서비스 계정 빌더·로그·스토리지 IAM 권한 자동 부여 보강 |
 | 2026-11-29 | Dockerfile, deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl (+3 files) | [fix] 컨테이너 site-packages 설치 환경의 정적 리소스(sql/docs) 경로 해석 보강 및 SOLOLEDGER_HOME 지정 |
+| 2026-11-29 | .agents/scripts/stop_guard.ps1, logs/last_verification.json, logs/verification_history.jsonl, scripts/build_desktop.ps1 (+3 files) | [chore] Cloud Run 조직 정책(Domain Restricted Sharing) 환경의 OIDC Invoker 인증 및 스케줄러 토큰 연동 보강 |

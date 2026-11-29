@@ -1,19 +1,20 @@
 <#
 .SYNOPSIS
-    SoloLedger Harness Engineering CLI (verify | review-plan | graph | deploy-status | log | commit-push | status)
+    SoloLedger Harness Engineering CLI (verify | review-plan | graph | deploy-status | bump-version | log | commit-push | status)
 .DESCRIPTION
     Unified development harness for SoloLedger:
     - review-plan   : Audits docs/DEVELOPMENT_PLAN.md against codebase modules, routes, tests, and version.
     - graph         : Audits multi-layer AST, runtime auto-wiring, SQLite FK, StateGraph, and BigQuery graph.
-    - deploy-status : Audits deployed binaries (dist/SoloLedger.exe, SoloLedger-mobile.apk), shortcuts, dist/ isolation, and processes.
+    - deploy-status : Audits deployed binaries (dist/SoloLedger.exe, SoloLedger-mobile.apk), version sync, shortcuts, dist/ isolation, and processes.
+    - bump-version  : Increments semantic version (patch|minor|major) across __init__.py, pyproject.toml, deploy/cloudrun.yaml (and Android Gradle).
     - verify        : Runs 6-stage pipeline (plan_review -> compileall -> ruff -> schema_integrity -> graph_engineering -> pytest).
     - log           : Records a development change entry into CHANGELOG.md, CLAUDE.md, and logs/dev_changes.jsonl.
-    - commit-push   : Runs verify -> records change logs -> git add/commit -> git push origin main.
-    - status        : Prints repository sync status, deployment status, last verification result, and recent change logs.
+    - commit-push   : Auto-bumps version if runtime files changed -> runs verify -> records change logs -> git commit & push origin main.
+    - status        : Prints repository sync status, version & deployment status, last verification result, and recent change logs.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("verify", "review-plan", "graph", "deploy-status", "log", "commit-push", "status")]
+    [ValidateSet("verify", "review-plan", "graph", "deploy-status", "bump-version", "log", "commit-push", "status")]
     [string]$Action = "status",
 
     [Parameter(Position = 1)]
@@ -21,6 +22,11 @@ param(
     [string]$Message = "",
 
     [string]$Category = "feat",
+
+    [ValidateSet("auto", "patch", "minor", "major", "none")]
+    [string]$Bump = "auto",
+
+    [switch]$IncludeAndroid,
 
     [switch]$Json
 )

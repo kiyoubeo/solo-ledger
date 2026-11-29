@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sololedger import __version__
 from sololedger.api import app
@@ -104,11 +104,167 @@ def parse_development_plan(plan_path: Optional[Path] = None) -> Dict[str, Any]:
     }
 
 
+def parse_semver(version_str: str) -> Tuple[int, int, int]:
+    """Parse a 'X.Y.Z' or 'vX.Y.Z' semantic version string into an integer 3-tuple."""
+    cleaned = version_str.strip().lstrip("vV")
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", cleaned)
+    if not match:
+        raise ValueError(f"Invalid semantic version '{version_str}' (expected X.Y.Z)")
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def read_repo_version_manifests(repo_root: Optional[Path] = None) -> Dict[str, Any]:
+    """Read version declarations across __init__.py, pyproject.toml, cloudrun.yaml, and Android Gradle."""
+    root = repo_root or PROJECT_ROOT
+    init_file = root / "src" / "sololedger" / "__init__.py"
+    pyproject_file = root / "pyproject.toml"
+    cloudrun_file = root / "deploy" / "cloudrun.yaml"
+    android_gradle = root / "android" / "app" / "build.gradle.kts"
+
+    init_ver = __version__
+    if init_file.exists():
+        m_init = re.search(
+            r'^__version__\s*=\s*["\']([^"\']+)["\']',
+            init_file.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        if m_init:
+            init_ver = m_init.group(1).strip()
+
+    pyproject_ver: Optional[str] = None
+    if pyproject_file.exists():
+        m_py = re.search(
+            r'^version\s*=\s*["\']([^"\']+)["\']',
+            pyproject_file.read_text(encoding="utf-8"),
+            re.MULTILINE,
+        )
+        if m_py:
+            pyproject_ver = m_py.group(1).strip()
+
+    cloudrun_ver: Optional[str] = None
+    if cloudrun_file.exists():
+        m_cr = re.search(
+            r"sololedger-api:v(\d+\.\d+\.\d+)",
+            cloudrun_file.read_text(encoding="utf-8"),
+        )
+        if m_cr:
+            cloudrun_ver = m_cr.group(1).strip()
+
+    android_code: Optional[int] = None
+    android_name: Optional[str] = None
+    if android_gradle.exists():
+        gradle_text = android_gradle.read_text(encoding="utf-8")
+        m_code = re.search(r"versionCode\s*=\s*(\d+)", gradle_text)
+        m_name = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_text)
+        if m_code:
+            android_code = int(m_code.group(1))
+        if m_name:
+            android_name = m_name.group(1).strip()
+
+    return {
+        "init_version": init_ver,
+        "pyproject_version": pyproject_ver,
+        "cloudrun_version": cloudrun_ver,
+        "android_version_code": android_code,
+        "android_version_name": android_name,
+    }
+
+
+def bump_project_version(
+    bump: str = "patch",
+    repo_root: Optional[Path] = None,
+    include_android: bool = False,
+) -> Dict[str, Any]:
+    """Increment SoloLedger semantic version and synchronize all deployment manifests."""
+    normalized = bump.strip().lower()
+    if normalized not in ("patch", "minor", "major"):
+        raise ValueError(f"Unsupported bump level '{bump}' (expected patch, minor, or major)")
+
+    root = repo_root or PROJECT_ROOT
+    manifests = read_repo_version_manifests(root)
+    old_version = manifests["init_version"]
+    major, minor, patch = parse_semver(old_version)
+
+    if normalized == "patch":
+        new_version = f"{major}.{minor}.{patch + 1}"
+    elif normalized == "minor":
+        new_version = f"{major}.{minor + 1}.0"
+    else:
+        new_version = f"{major + 1}.0.0"
+
+    updated_files: List[str] = []
+
+    init_file = root / "src" / "sololedger" / "__init__.py"
+    if init_file.exists():
+        orig = init_file.read_text(encoding="utf-8")
+        replaced = re.sub(
+            r'^(__version__\s*=\s*["\'])([^"\']+)(["\'])',
+            rf"\g<1>{new_version}\g<3>",
+            orig,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if replaced != orig:
+            init_file.write_text(replaced, encoding="utf-8")
+            updated_files.append("src/sololedger/__init__.py")
+
+    pyproject_file = root / "pyproject.toml"
+    if pyproject_file.exists():
+        orig = pyproject_file.read_text(encoding="utf-8")
+        replaced = re.sub(
+            r'^(version\s*=\s*["\'])([^"\']+)(["\'])',
+            rf"\g<1>{new_version}\g<3>",
+            orig,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        if replaced != orig:
+            pyproject_file.write_text(replaced, encoding="utf-8")
+            updated_files.append("pyproject.toml")
+
+    cloudrun_file = root / "deploy" / "cloudrun.yaml"
+    if cloudrun_file.exists():
+        orig = cloudrun_file.read_text(encoding="utf-8")
+        replaced = re.sub(
+            r"(sololedger-api:v)(\d+\.\d+\.\d+)",
+            rf"\g<1>{new_version}",
+            orig,
+        )
+        if replaced != orig:
+            cloudrun_file.write_text(replaced, encoding="utf-8")
+            updated_files.append("deploy/cloudrun.yaml")
+
+    new_android_code = manifests["android_version_code"]
+    android_gradle = root / "android" / "app" / "build.gradle.kts"
+    if include_android and android_gradle.exists():
+        orig = android_gradle.read_text(encoding="utf-8")
+        next_code = (manifests["android_version_code"] or 1) + 1
+        replaced = re.sub(r"(versionCode\s*=\s*)\d+", rf"\g<1>{next_code}", orig, count=1)
+        replaced = re.sub(
+            r'(versionName\s*=\s*")[^"]+(")',
+            rf"\g<1>{new_version}\g<2>",
+            replaced,
+            count=1,
+        )
+        if replaced != orig:
+            android_gradle.write_text(replaced, encoding="utf-8")
+            updated_files.append("android/app/build.gradle.kts")
+            new_android_code = next_code
+
+    return {
+        "previous_version": old_version,
+        "new_version": new_version,
+        "bump": normalized,
+        "updated_files": updated_files,
+        "android_version_code": new_android_code,
+    }
+
+
 def verify_plan_traceability(
     repo_root: Optional[Path] = None, plan_path: Optional[Path] = None
 ) -> Dict[str, Any]:
     """Verify that docs/DEVELOPMENT_PLAN.md is structurally valid and 100% consistent
-    with implemented modules, tests, FastAPI routes, and package version.
+    with implemented modules, tests, FastAPI routes, and synchronized package versions.
     """
     root = repo_root or PROJECT_ROOT
     spec_path = root / "docs" / "ARCHITECTURE_SPEC.md"
@@ -130,6 +286,7 @@ def verify_plan_traceability(
     registered_routes = set(_get_registered_api_routes())
     completed_phases = [p for p in phases if p["is_completed"]]
     upcoming_phases = [p for p in phases if not p["is_completed"]]
+    next_phase = upcoming_phases[0] if upcoming_phases else None
 
     for p in completed_phases:
         p_name = p["phase"]
@@ -155,21 +312,46 @@ def verify_plan_traceability(
                     f"[{p_name}] Documented API endpoint '{ep}' is not registered in FastAPI app"
                 )
 
-    # 4. Verify package __version__ matches latest completed phase version
-    if completed_phases:
+    # 4. Verify semantic version progression (>= latest completed phase) and manifest sync
+    manifests = read_repo_version_manifests(root)
+    active_version = manifests["init_version"]
+    try:
+        active_semver = parse_semver(active_version)
+    except ValueError as exc:
+        errors.append(str(exc))
+        active_semver = (0, 0, 0)
+
+    if completed_phases and active_semver != (0, 0, 0):
         latest_phase = completed_phases[-1]["phase"]
         latest_completed_version = completed_phases[-1]["version"]
-        if __version__ != latest_completed_version:
+        min_semver = parse_semver(latest_completed_version)
+        if active_semver < min_semver:
             errors.append(
-                f"Version mismatch: sololedger.__version__ is '{__version__}', "
-                f"but latest completed phase ({latest_phase}) in plan is '{latest_completed_version}'"
+                f"Version regression: sololedger.__version__ is '{active_version}', "
+                f"which is older than latest completed phase ({latest_phase}: '{latest_completed_version}')"
             )
+        if next_phase is not None:
+            ceiling_semver = parse_semver(next_phase["version"])
+            if active_semver >= ceiling_semver:
+                errors.append(
+                    f"Version mismatch: sololedger.__version__ is '{active_version}', "
+                    f"which reaches incomplete {next_phase['phase']} ('{next_phase['version']}')"
+                )
 
-    next_phase = upcoming_phases[0] if upcoming_phases else None
+    if manifests["pyproject_version"] is not None and manifests["pyproject_version"] != active_version:
+        errors.append(
+            f"Manifest version drift: pyproject.toml has '{manifests['pyproject_version']}' "
+            f"!= __init__.py '{active_version}'"
+        )
+    if manifests["cloudrun_version"] is not None and manifests["cloudrun_version"] != active_version:
+        errors.append(
+            f"Manifest version drift: deploy/cloudrun.yaml has ':v{manifests['cloudrun_version']}' "
+            f"!= __init__.py '{active_version}'"
+        )
 
     return {
         "passed": len(errors) == 0,
-        "package_version": __version__,
+        "package_version": active_version,
         "completed_phases": [p["phase"] for p in completed_phases],
         "upcoming_phases": [p["phase"] for p in upcoming_phases],
         "next_phase": next_phase,
