@@ -189,22 +189,45 @@ def test_remote_tax_pack_zip_and_csv_download(client):
 
 
 def test_production_destructive_and_unc_guards(client, monkeypatch):
-    """Verify reset-test, seed-demo, and arbitrary UNC NAS paths are blocked in production."""
+    """Verify reset-test, seed-demo, CLI reset/seed, and UNC NAS paths are blocked in production/prod."""
+    import pytest
+
+    from sololedger.api import _create_session_token
+    from sololedger.cli import run_cli
+    from sololedger.config import settings
+
     headers = {"X-API-Key": "test-secret-key"}
+    for env_val in ("production", "prod"):
+        monkeypatch.setenv("SOLOLEDGER_ENV", env_val)
+        assert settings.is_production is True
+        assert settings.is_test_mode is False
+        assert settings.require_auth is True
+
+        reset_res = client.post("/api/v1/system/reset-test", headers=headers)
+        assert reset_res.status_code == 403
+
+        seed_res = client.post("/api/v1/system/seed-demo", headers=headers, json={})
+        assert seed_res.status_code == 403
+
+        unc_res = client.post(
+            "/api/v1/system/backup-nas",
+            headers=headers,
+            json={"nas_dir": r"\\198.51.100.99\share\exfil"},
+        )
+        assert unc_res.status_code == 400
+
+        with pytest.raises(PermissionError):
+            run_cli(["seed-demo"])
+
+        with pytest.raises(PermissionError):
+            run_cli(["reset-db"])
+
+    # Verify desktop session bootstrap renders production dashboard without TEST MODE badge
     monkeypatch.setenv("SOLOLEDGER_ENV", "production")
-
-    reset_res = client.post("/api/v1/system/reset-test", headers=headers)
-    assert reset_res.status_code == 403
-
-    seed_res = client.post("/api/v1/system/seed-demo", headers=headers, json={})
-    assert seed_res.status_code == 403
-
-    unc_res = client.post(
-        "/api/v1/system/backup-nas",
-        headers=headers,
-        json={"nas_dir": r"\\198.51.100.99\share\exfil"},
-    )
-    assert unc_res.status_code == 400
+    tok = _create_session_token()
+    launch_res = client.get(f"/desktop-launch?token={tok}&next_path=/dashboard")
+    assert launch_res.status_code == 200
+    assert "TEST MODE" not in launch_res.text
 
 
 def test_download_android_apk_endpoint(client, tmp_path, monkeypatch):

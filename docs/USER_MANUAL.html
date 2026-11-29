@@ -289,43 +289,43 @@
       </header>
 
       <section id="sec-1" class="card">
-        <h2>1. 운용 모드 이해 및 전환 (테스트 모드 vs 실운영 모드)</h2>
-        <p>SoloLedger는 연습·테스트 데이터가 실제 법인 장부와 섞이지 않도록 프로젝트 루트의 <code>.env</code> 파일 설정에 따라 <strong>테스트 모드(<code>test</code>)</strong>와 <strong>실운영 모드(<code>prod</code>)</strong>를 완전히 분리합니다.</p>
+        <h2>1. 운용 모드 이해 및 전환 (실운영 배포 모드 vs 테스트 모드)</h2>
+        <p>SoloLedger는 연습·테스트 데이터가 실제 법인 장부와 섞이지 않도록 프로젝트 루트의 <code>.env</code> 파일 설정에 따라 <strong>실운영·배포 모드(<code>production</code> / <code>prod</code>)</strong>와 <strong>테스트 샌드박스 모드(<code>test</code>)</strong>를 완전히 분리합니다.</p>
         <table>
           <thead>
             <tr>
               <th>구분</th>
-              <th>테스트 모드 (<code>SOLOLEDGER_ENV=test</code>) — 현재 기본값</th>
-              <th>실운영 모드 (<code>SOLOLEDGER_ENV=prod</code>)</th>
+              <th>실운영·배포 모드 (<code>SOLOLEDGER_ENV=production</code>) — 현재 기본값</th>
+              <th>테스트 모드 (<code>SOLOLEDGER_ENV=test</code>)</th>
             </tr>
           </thead>
           <tbody>
             <tr>
               <td><strong>원장 DB 파일</strong></td>
-              <td><code>sololedger_test.db</code></td>
               <td><code>sololedger_prod.db</code></td>
+              <td><code>sololedger_test.db</code></td>
             </tr>
             <tr>
               <td><strong>로컬 영수증 폴더</strong></td>
-              <td><code>archive_test/</code></td>
               <td><code>archive/</code></td>
+              <td><code>archive_test/</code></td>
             </tr>
             <tr>
               <td><strong>NAS(<code>Z:\</code>) 백업 폴더</strong></td>
-              <td><code>Z:\HDD1\Data\SoloLedger_Test</code></td>
               <td><code>Z:\HDD1\Data\SoloLedger</code></td>
+              <td><code>Z:\HDD1\Data\SoloLedger_Test</code></td>
             </tr>
             <tr>
-              <td><strong>대시보드 상단 배지</strong></td>
-              <td><span class="badge ok">TEST MODE</span> 표시</td>
-              <td><span class="badge warn">PROD MODE</span> 표시</td>
+              <td><strong>대시보드 상단 배지 및 보호</strong></td>
+              <td>실운영 기본 화면 (초기화·데모 시드 차단 보호)</td>
+              <td><span class="badge warn">TEST MODE</span> 표시</td>
             </tr>
           </tbody>
         </table>
         <div class="callout">
-          <strong>실운영 모드로 전환하는 방법:</strong> 충분히 테스트하신 뒤 실제 법인카드 장부로 쓰실 때는 프로젝트 폴더의 <code>.env</code> 파일에서 <code>SOLOLEDGER_ENV=prod</code>로 변경하고 아래 3줄을 지정한 뒤 서버를 재시작하면 깨끗한 실운영 장부로 전환됩니다.
+          <strong>실운영 배포 모드 표준 설정:</strong> 프로젝트 폴더의 <code>.env</code> 파일은 아래와 같이 실운영 장부(<code>sololedger_prod.db</code> 및 <code>archive/</code>)를 바라보도록 구성됩니다.
         </div>
-<pre><code>SOLOLEDGER_ENV=prod
+<pre><code>SOLOLEDGER_ENV=production
 SOLOLEDGER_DB_PATH=./sololedger_prod.db
 SOLOLEDGER_ARCHIVE_DIR=./archive
 SOLOLEDGER_NAS_DIR=Z:\HDD1\Data\SoloLedger</code></pre>
@@ -543,7 +543,7 @@ Body:
 
       <section id="sec-7" class="card">
         <h2>7. 개인 NAS(<code>khomeNAS Z:\</code>) 백업 및 24시간 서버 노트북 확장</h2>
-        <h3>7.1 NAS(<code>Z:\HDD1\Data\SoloLedger_Test</code>) 백업 폴더 구조</h3>
+        <h3>7.1 NAS(<code>Z:\HDD1\Data\SoloLedger</code>) 백업 폴더 구조</h3>
         <ul>
           <li><code>backups/sololedger_prod_latest.db</code>: 가장 최근 동기화된 원장 DB 최신본</li>
           <li><code>backups/sololedger_prod_YYYYMMDD.db</code>: 일자별 원장 DB 스냅샷</li>

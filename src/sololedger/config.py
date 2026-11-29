@@ -121,8 +121,16 @@ class Settings:
         return os.getenv("SOLOLEDGER_ENV", "development")
 
     @property
+    def is_production(self) -> bool:
+        return self.app_env.strip().lower() in ("production", "prod")
+
+    @property
+    def is_test_mode(self) -> bool:
+        return self.app_env.strip().lower() == "test"
+
+    @property
     def db_path(self) -> str:
-        default_name = "sololedger_test.db" if self.app_env == "test" else "sololedger_prod.db"
+        default_name = "sololedger_test.db" if self.is_test_mode else "sololedger_prod.db"
         return os.getenv("SOLOLEDGER_DB_PATH", str(PROJECT_ROOT / default_name))
 
     @property
@@ -140,7 +148,7 @@ class Settings:
             return True
         if explicit in ("0", "false", "no", "off"):
             return False
-        return self.app_env == "production" or bool(self.admin_password.strip())
+        return self.is_production or bool(self.admin_password.strip())
 
     @property
     def telegram_bot_token(self) -> str:
@@ -168,7 +176,7 @@ class Settings:
         if custom:
             p = Path(custom)
             return p if p.is_absolute() else (PROJECT_ROOT / p)
-        folder = "archive_test" if self.app_env == "test" else "archive"
+        folder = "archive_test" if self.is_test_mode else "archive"
         return PROJECT_ROOT / folder
 
     @property
@@ -176,7 +184,7 @@ class Settings:
         custom = os.getenv("SOLOLEDGER_NAS_DIR")
         if custom:
             return Path(custom)
-        folder = "SoloLedger_Test" if self.app_env == "test" else "SoloLedger"
+        folder = "SoloLedger_Test" if self.is_test_mode else "SoloLedger"
         for candidate in (
             Path(r"Z:\HDD1\Data"),
             Path(r"Z:\HDD1\Home.ybkim"),

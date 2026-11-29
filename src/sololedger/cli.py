@@ -232,11 +232,15 @@ def run_cli(argv: Optional[List[str]] = None) -> Dict[str, Any]:
             return {"command": "backup-nas", **outcome}
 
         if args.command == "seed-demo":
+            if settings.is_production:
+                raise PermissionError("Demo seeding is disabled in production mode.")
             outcome = seed_demo_transactions(cursor, year_month=args.year_month)
             conn.commit()
             return {"command": "seed-demo", **outcome}
 
         if args.command == "reset-db":
+            if settings.is_production:
+                raise PermissionError("Ledger reset is disabled in production mode.")
             outcome = reset_test_ledger(cursor)
             conn.commit()
             return {"command": "reset-db", **outcome}

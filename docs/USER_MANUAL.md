@@ -19,19 +19,20 @@
 
 ## 1. 운용 모드 이해 및 전환 (테스트 모드 vs 실운영 모드)
 
-SoloLedger는 연습·테스트 데이터가 실제 법인 장부와 섞이지 않도록 프로젝트 루트의 `.env` 파일 설정에 따라 **테스트 모드(`test`)**와 **실운영 모드(`prod`)**를 완전히 분리합니다.
+SoloLedger는 연습·테스트 데이터가 실제 법인 장부와 섞이지 않도록 프로젝트 루트의 `.env` 파일 설정에 따라 **실운영 배포 모드(`production` / `prod`)**와 **테스트 샌드박스 모드(`test`)**를 완전히 분리합니다.
 
-| 구분 | 테스트 모드 (`SOLOLEDGER_ENV=test`) — **현재 설정** | 실운영 모드 (`SOLOLEDGER_ENV=prod`) |
+| 구분 | 실운영·배포 모드 (`SOLOLEDGER_ENV=production`) — **현재 설정** | 테스트 모드 (`SOLOLEDGER_ENV=test`) |
 | :--- | :--- | :--- |
-| **원장 DB 파일** | `sololedger_test.db` | `sololedger_prod.db` |
-| **로컬 영수증 폴더** | `archive_test/` | `archive/` |
-| **NAS(`Z:\`) 백업 폴더** | `Z:\HDD1\Data\SoloLedger_Test` | `Z:\HDD1\Data\SoloLedger` |
-| **대시보드 상단 배지** | 초록색 `TEST MODE` 표시 | `PROD MODE` 표시 |
+| **원장 DB 파일** | `sololedger_prod.db` | `sololedger_test.db` |
+| **로컬 영수증 폴더** | `archive/` | `archive_test/` |
+| **NAS(`Z:\`) 백업 폴더** | `Z:\HDD1\Data\SoloLedger` | `Z:\HDD1\Data\SoloLedger_Test` |
+| **대시보드 상단 배지** | 상단 배지 없음 (실운영 기본) | 노란색 `TEST MODE` 표시 |
+| **원장 보호 가드** | 데모 시드·초기화(`reset-test` / `reset-db`) 원천 차단 | 테스트 데이터 초기화 허용 |
 
-### 실운영 모드로 전환하는 방법
-충분히 테스트하신 뒤 실제 법인카드 장부로 쓰실 때는 `.env` 파일을 열어 아래와 같이 수정하고 서버를 재시작하면 됩니다.
+### 실운영 배포 모드 표준 설정 (`.env`)
+실제 법인카드 장부 운용 시 `.env` 파일은 아래와 같이 배포 모드(`production`)로 구성됩니다.
 ```ini
-SOLOLEDGER_ENV=prod
+SOLOLEDGER_ENV=production
 SOLOLEDGER_DB_PATH=./sololedger_prod.db
 SOLOLEDGER_ARCHIVE_DIR=./archive
 SOLOLEDGER_NAS_DIR=Z:\HDD1\Data\SoloLedger
@@ -111,7 +112,7 @@ flowchart LR
    ```powershell
    .venv\Scripts\python.exe -m sololedger.cli export-pack 202610
    ```
-   - `archive_test/exports/SoloLedger_세무증빙_202610.zip` 파일이 생성되며, 한 번 출력된 전표는 `exported_year_month = '202610'`으로 마킹되어 다음 달 중복 신고를 방지합니다(재출력이 필요할 때는 `--force` 옵션 사용).
+   - `archive/exports/SoloLedger_세무증빙_202610.zip` 파일이 생성되며, 한 번 출력된 전표는 `exported_year_month = '202610'`으로 마킹되어 다음 달 중복 신고를 방지합니다(재출력이 필요할 때는 `--force` 옵션 사용).
 
 ---
 

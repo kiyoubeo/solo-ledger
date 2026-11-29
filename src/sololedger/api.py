@@ -1520,7 +1520,7 @@ async def backup_nas_endpoint(
     _verify_api_key(x_api_key, sololedger_api_key)
     target_dir: Optional[Path] = None
     if request.nas_dir:
-        if settings.app_env == "production":
+        if settings.is_production:
             raw_dir = request.nas_dir.strip()
             if raw_dir.startswith("\\\\") or raw_dir.startswith("//"):
                 raise HTTPException(
@@ -1546,7 +1546,7 @@ async def seed_demo_endpoint(
 ):
     """Seed realistic test/demo corporate card transactions and sample receipts."""
     _verify_api_key(x_api_key, sololedger_api_key)
-    if settings.app_env == "production":
+    if settings.is_production:
         raise HTTPException(status_code=403, detail="Demo seeding is disabled in production.")
     init_db()
     conn = get_connection()
@@ -1567,7 +1567,7 @@ async def reset_test_endpoint(
 ):
     """Clear all transactions, receipts, and cached merchants from the test ledger."""
     _verify_api_key(x_api_key, sololedger_api_key)
-    if settings.app_env == "production":
+    if settings.is_production:
         raise HTTPException(status_code=403, detail="Ledger reset is disabled in production.")
     init_db()
     conn = get_connection()
