@@ -88,20 +88,30 @@ def test_specific_businesses_vs_uncertain_item_merchants(db_conn):
     """Verify single-purpose businesses classify while uncertain-item marts/malls/PG stay 999."""
     cur = db_conn.cursor()
 
-    # 1. Specific site material & hardware stores -> 501 원재료비
+    # 1. Specific site material & hardware stores (including Daiso) -> 501 원재료비
     for m_name in (
         "성심철물건재",
         "던에드워드페인트강서점",
         "주식회사 유진홈센터 ACE Hardware 용산점",
         "크린대장(주)",
+        "주식회사 아성다이소",
+        "주식회사\u3000아성다이소",
+        "아성다이소",
+        "다이소영등포점",
     ):
+        assert is_uncertain_item_merchant(m_name) is False
         res = evaluate_tax_rules(cur, m_name)
         assert res["account_code"] == "501"
         assert res["account_name"] == "원재료비"
         assert res["vat_deduction_type"] == "DEDUCTIBLE"
+        assert res["require_memo_prompt"] is False
 
     assert (
         generate_default_memo("501", "성심철물건재")
+        == "내장목공사·인테리어 현장 자재 및 공구 구입"
+    )
+    assert (
+        generate_default_memo("501", "주식회사\u3000아성다이소")
         == "내장목공사·인테리어 현장 자재 및 공구 구입"
     )
     assert (
@@ -129,7 +139,6 @@ def test_specific_businesses_vs_uncertain_item_merchants(db_conn):
         "（주）이마트",
         "(주)농협유통 하나로마트 부전점",
         "대원할인마트 주식회사",
-        "주식회사 아성다이소",
         "(주)신세계",
         "롯데쇼핑（주）부산점",
         "주식회사 현대백화점 THE HYUNDAI SEOUL(더현대서울)",
@@ -414,5 +423,44 @@ def test_public_transit_fullwidth_taxi_and_memo_override_classification(db_conn,
     assert taxi_row["non_deduct_reason"] == "PASSENGER_TRANSPORT"
 
 
+def test_daiso_reapply_upgrades_unclassified_ledger_rows_to_501(db_conn):
+    """Verify existing unclassified Daiso rows upgrade to 501 원재료비 with site material memo."""
+    cur = db_conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO merchants (biz_reg_no, merchant_name, tax_type_code, biz_status)
+        VALUES ('2138152063', '주식회사 아성다이소', 'GENERAL', 'ACTIVE')
+        """
+    )
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, reconcile_status, exported_year_month
+        ) VALUES
+            ('1175', NULL, '2026-03-28 12:00:00', '주식회사 아성다이소', '2138152063',
+             5000, 4545, 455, '999', '미분류', 'PENDING', 'HOMETAX_VERIFIED', '202603'),
+            ('2949', '76353816', '2026-11-27 17:26:00', '주식회사\u3000아성다이소', NULL,
+             7000, 6364, 636, '999', '미분류', 'PENDING', 'HOMETAX_VERIFIED', NULL)
+        """
+    )
 
+    res = reapply_tax_rules_to_ledger(cur)
+    assert res["reclassified_count"] == 2
+    assert res["auto_memo_filled_count"] == 2
+
+    rows = [
+        dict(r)
+        for r in cur.execute(
+            "SELECT * FROM card_transactions WHERE raw_merchant_name LIKE '%다이소%' ORDER BY tx_id"
+        ).fetchall()
+    ]
+    assert len(rows) == 2
+    for row in rows:
+        assert row["account_code"] == "501"
+        assert row["account_name"] == "원재료비"
+        assert row["vat_deduction_type"] == "DEDUCTIBLE"
+        assert row["non_deduct_reason"] is None
+        assert row["counterparty_info"] == "내장목공사·인테리어 현장 자재 및 공구 구입"
 
