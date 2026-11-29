@@ -96,3 +96,4 @@
 | 2026-11-29 | `feat` | `.agents/rules/deployment-policy.md, AGENTS.md, android/app/build.gradle.kts, deploy/cloudrun.yaml (+16 files)` | PC·클라우드 실시간 버전·원장 양방향 동기화(v1.5.4) 구현 및 Cloud Run·모바일 배포 일괄 최신화 | `PASSED` |
 | 2026-11-29 | `feat` | `deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl, pyproject.toml (+6 files)` | 다이소 결제 내역 자재 구입(501 원재료비) 자동 분류 전환 및 기존 전표 일괄 반영 | `PASSED` |
 | 2026-11-29 | `fix` | `android/app/build.gradle.kts, android/app/src/main/kotlin/kr/sololedger/mobile/data/SoloLedgerModels.kt, android/app/src/test/kotlin/kr/sololedger/mobile/SoloLedgerMobileUnitTest.kt, deploy/cloudrun.yaml (+8 files)` | 수동 저장 시 표준 적요 자동 채움·스마트 자동분류 보존 보강 및 지점명·공단명 오판·모바일 계정 동기화 | `PASSED` |
+| 2026-11-29 | `fix` | `deploy/cloudrun.yaml, logs/architecture_graph.json, logs/last_verification.json, logs/verification_history.jsonl (+7 files)` | 홈택스·카드전표·이메일 중복 전표 양방향 병합 및 운영 원장 475건 일괄 정리 | `PASSED` |

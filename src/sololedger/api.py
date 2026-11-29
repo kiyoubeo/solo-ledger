@@ -103,6 +103,7 @@ from sololedger.scraper_service import (
     SUPPORTED_SCRAPER_TARGETS,
     auto_crawl_coupang_orders,
     build_coupang_browser_extractor_script,
+    deduplicate_ledger_transactions,
     generate_electronic_slips_for_ledger,
     generate_electronic_statement_for_tx,
     ingest_scraped_payload,
@@ -1779,7 +1780,9 @@ async def reapply_rules_endpoint(
     conn = get_connection()
     cursor = conn.cursor()
     try:
+        dedup_res = deduplicate_ledger_transactions(cursor)
         outcome = reapply_tax_rules_to_ledger(cursor)
+        outcome["deduplicated_count"] = dedup_res["merged_count"]
         conn.commit()
         return outcome
     finally:

@@ -22,6 +22,126 @@ _POSTPAID_DETAIL_MERCHANT_RE = re.compile(
     r"모바일티머니|(?:개인|일반|법인|모범|고급)[\s_]*택시|티머니[\s_]*택시)",
     re.IGNORECASE,
 )
+_PG_OR_BARE_MERCHANT_RE = re.compile(
+    r"(쿠팡페이|쿠페이|네이버파이낸셜|네이버페이|토스페이먼츠|엔에이치엔케이씨피|"
+    r"케이씨피|(?<![A-Za-z])KCP(?![A-Za-z])|한국정보통신|이지페이|나이스정보통신|"
+    r"나이스페이먼츠|케이지이니시스|이니시스|헥토파이낸셜|(?<![가-힣])다날(?![가-힣])|"
+    r"스마트로|케이에스넷|KSNET|카카오페이(?!손해보험)|엔에이치엔페이코|페이코|"
+    r"갤럭시아머니트리|세틀뱅크|모빌리언스|다우데이타|비플페이|"
+    r"^\s*\d{3}-?\d{2}-?\d{5}\s*$)",
+    re.IGNORECASE,
+)
+
+
+def normalize_merchant_display_name(name: str) -> str:
+    """Normalize full-width spaces and redundant whitespace in merchant names."""
+    cleaned = re.sub(r"[\u3000\s]+", " ", str(name or "")).strip()
+    cleaned = re.sub(r"\(\s*주\s*\)", "(주)", cleaned)
+    cleaned = re.sub(r"\(\s*유\s*\)", "(유)", cleaned)
+    return cleaned
+
+
+def _norm_core_merchant(name: str) -> str:
+    """Strip legal entity suffixes, punctuation, and full-width brackets for comparison."""
+    return re.sub(
+        r"[(\uff08]\s*주\s*[)\uff09]|㈜|주식회사|[(\uff08]\s*유\s*[)\uff09]|유한회사|"
+        r"[\s\u3000\-_()\[\]\uff08\uff09.,/&]+",
+        "",
+        str(name or ""),
+    ).lower()
+
+
+def choose_preferred_merchant_name(slip_merchant: str, hometax_merchant: str) -> str:
+    """Select the best display merchant name when merging a card slip and a Hometax record."""
+    clean_slip = normalize_merchant_display_name(slip_merchant)
+    clean_ht = normalize_merchant_display_name(hometax_merchant)
+    if not clean_slip or clean_slip == "미상가맹점":
+        return clean_ht or clean_slip
+    if not clean_ht or clean_ht == "미상가맹점":
+        return clean_slip
+
+    if _POSTPAID_DETAIL_MERCHANT_RE.search(clean_slip) and _POSTPAID_ISSUER_AGGREGATOR_RE.search(
+        clean_ht
+    ):
+        return clean_slip
+    if _POSTPAID_ISSUER_AGGREGATOR_RE.search(clean_slip) and _POSTPAID_DETAIL_MERCHANT_RE.search(
+        clean_ht
+    ):
+        return clean_ht
+
+    if "보험" in clean_ht and "보험" not in clean_slip:
+        return clean_ht
+    if "보험" in clean_slip and "보험" not in clean_ht:
+        return clean_slip
+
+    ht_is_pg = bool(_PG_OR_BARE_MERCHANT_RE.search(clean_ht))
+    slip_is_pg = bool(_PG_OR_BARE_MERCHANT_RE.search(clean_slip))
+    if ht_is_pg and not slip_is_pg:
+        return clean_slip
+    if slip_is_pg and not ht_is_pg:
+        return clean_ht
+
+    has_unclosed_paren = ("(" in clean_slip and ")" not in clean_slip) or (
+        "（" in clean_slip and "）" not in clean_slip
+    )
+    if has_unclosed_paren:
+        return clean_ht
+
+    core_s = _norm_core_merchant(clean_slip)
+    core_h = _norm_core_merchant(clean_ht)
+    complete_suffixes = (
+        "점",
+        "역",
+        "소",
+        "관",
+        "원",
+        "국",
+        "사",
+        "회",
+        "당",
+        "집",
+        "센터",
+        "리아",
+        "마트",
+        "커피",
+        "카페",
+        "식당",
+        "치킨",
+        "피자",
+        "버거",
+    )
+    if (
+        len(core_s) >= 4
+        and core_h.startswith(core_s)
+        and len(core_h) > len(core_s)
+        and not clean_slip.endswith(complete_suffixes)
+    ):
+        return clean_ht
+
+    return clean_slip
+
+
+def _merchant_similarity_rank(m1: str, m2: str) -> int:
+    """Return lower rank (0=strongest) for merchant similarity when pairing same-day rows."""
+    c1 = _norm_core_merchant(m1)
+    c2 = _norm_core_merchant(m2)
+    if c1 and c2 and (c1 == c2 or (len(c1) >= 2 and c1 in c2) or (len(c2) >= 2 and c2 in c1)):
+        return 0
+    if ("쿠팡" in m1 or "쿠페이" in m1) and ("쿠팡" in m2 or "쿠페이" in m2):
+        return 0
+    if (
+        _POSTPAID_DETAIL_MERCHANT_RE.search(m1) and _POSTPAID_ISSUER_AGGREGATOR_RE.search(m2)
+    ) or (
+        _POSTPAID_ISSUER_AGGREGATOR_RE.search(m1) and _POSTPAID_DETAIL_MERCHANT_RE.search(m2)
+    ):
+        return 0
+    if (
+        _PG_OR_BARE_MERCHANT_RE.search(m1)
+        or _PG_OR_BARE_MERCHANT_RE.search(m2)
+        or ("네이버" in m1 and "네이버" in m2)
+    ):
+        return 1
+    return 2
 
 
 def _resolve_supply_and_vat(item: ReconcileItem, vat_deduction_type: str) -> tuple[int, int]:
@@ -98,6 +218,8 @@ def reconcile_single_item(
     3. Stage 3 (Force Insert new ledger record if no existing match found)
     """
     excluded = exclude_tx_ids or set()
+    if item.merchant_name:
+        item.merchant_name = normalize_merchant_display_name(item.merchant_name)
     clean_biz_no = item.biz_reg_no.replace("-", "").strip() if item.biz_reg_no else None
     if clean_biz_no:
         item.biz_reg_no = clean_biz_no
@@ -170,97 +292,91 @@ def reconcile_single_item(
         except ValueError:
             pass
 
-    # Stage 2b: Same-day fallback for billing statements without approval_no (e.g. Hyundai Card / Hometax .xls)
+    # Stage 2b: Bidirectional same-day reconciliation between Hometax (no approval_no) and Card Slips (has approval_no)
     if (
         matched_tx_id is None
-        and not item.approval_no
         and item.reconcile_source != "OCR_MATCHED"
         and len(item.transacted_at) >= 10
     ):
         date_prefix = item.transacted_at[:10]
+        incoming_has_app = bool(item.approval_no and str(item.approval_no).strip())
+        is_canc_int = 1 if item.is_cancel else 0
         cursor.execute(
             """
-            SELECT tx_id FROM card_transactions
+            SELECT tx_id, card_last4, approval_no, transacted_at, raw_merchant_name, reconcile_status
+            FROM card_transactions
             WHERE SUBSTR(transacted_at, 1, 10) = ?
-              AND (card_last4 = ? OR reconcile_status = 'EMAIL_ORDER')
+              AND (card_last4 = ? OR card_last4 = '0000' OR ? = '0000' OR reconcile_status = 'EMAIL_ORDER')
               AND total_amount = ?
-              AND (reconcile_status IN ('SMS_ONLY', 'EMAIL_ORDER') OR raw_merchant_name = ?)
-            ORDER BY CASE WHEN card_last4 = ? THEN 0 ELSE 1 END ASC, tx_id ASC
+              AND (
+                  (? = 1 AND reconcile_status = 'CANCELED')
+                  OR (? = 0 AND reconcile_status != 'CANCELED')
+              )
+            ORDER BY tx_id ASC
             """,
             (
                 date_prefix,
                 item.card_last4,
-                item.total_amount,
-                item.merchant_name,
                 item.card_last4,
+                item.total_amount,
+                is_canc_int,
+                is_canc_int,
             ),
         )
-        rows = [r[0] for r in cursor.fetchall() if r[0] not in excluded]
-        if rows:
-            matched_tx_id = rows[0]
-            match_stage = "STAGE_2_AMOUNT_TIME_WINDOW"
+        scored_cands: list[tuple[tuple[int, int, str, int], int]] = []
+        for c_row in cursor.fetchall():
+            cid = int(c_row["tx_id"])
+            if cid in excluded:
+                continue
+            c_app = str(c_row["approval_no"] or "").strip()
+            c_has_app = bool(c_app)
+            c_status = str(c_row["reconcile_status"] or "")
+            c_merch = str(c_row["raw_merchant_name"] or "")
+            c_card = str(c_row["card_last4"] or "0000")
+            c_dt = str(c_row["transacted_at"] or "")
 
-    # Stage 2c: Postpaid card-issuer / transit settlement merge
-    # (e.g. Hometax '주식회사 우리카드' <-> Slip '교통-버스 N건' / '후불하이패스 N건')
-    if (
-        matched_tx_id is None
-        and item.reconcile_source != "OCR_MATCHED"
-        and item.card_last4
-        and item.card_last4 != "0000"
-        and len(item.transacted_at) >= 10
-    ):
-        date_prefix = item.transacted_at[:10]
-        incoming_is_detail = bool(
-            item.approval_no and _POSTPAID_DETAIL_MERCHANT_RE.search(item.merchant_name or "")
-        )
-        incoming_is_aggregator = bool(
-            not item.approval_no
-            and _POSTPAID_ISSUER_AGGREGATOR_RE.search(item.merchant_name or "")
-        )
-        if incoming_is_detail or incoming_is_aggregator:
-            cursor.execute(
-                """
-                SELECT tx_id, approval_no, raw_merchant_name
-                FROM card_transactions
-                WHERE SUBSTR(transacted_at, 1, 10) = ?
-                  AND card_last4 = ?
-                  AND total_amount = ?
-                  AND reconcile_status != 'CANCELED'
-                ORDER BY tx_id ASC
-                """,
-                (date_prefix, item.card_last4, item.total_amount),
-            )
-            for cand_id, cand_app_no, cand_merchant in cursor.fetchall():
-                if cand_id in excluded:
+            if incoming_has_app:
+                if c_has_app:
                     continue
-                cand_m = str(cand_merchant or "")
-                cand_has_app = bool(str(cand_app_no or "").strip())
-                if (
-                    incoming_is_detail
-                    and not cand_has_app
-                    and _POSTPAID_ISSUER_AGGREGATOR_RE.search(cand_m)
-                ) or (
-                    incoming_is_aggregator
-                    and cand_has_app
-                    and _POSTPAID_DETAIL_MERCHANT_RE.search(cand_m)
+            else:
+                if not (
+                    c_status in ("SMS_ONLY", "EMAIL_ORDER")
+                    or c_has_app
+                    or normalize_merchant_display_name(c_merch) == item.merchant_name
                 ):
-                    matched_tx_id = int(cand_id)
-                    match_stage = "STAGE_2_AMOUNT_TIME_WINDOW"
-                    break
+                    continue
+
+            sim_rank = _merchant_similarity_rank(item.merchant_name or "", c_merch)
+            card_rank = 0 if c_card == item.card_last4 else 1
+            inv_time = (
+                "".join(chr(255 - ord(ch)) for ch in c_dt[:19])
+                if (not incoming_has_app and c_has_app)
+                else ""
+            )
+            scored_cands.append(((sim_rank, card_rank, inv_time, cid), cid))
+
+        if scored_cands:
+            scored_cands.sort(key=lambda x: x[0])
+            matched_tx_id = scored_cands[0][1]
+            match_stage = "STAGE_2_AMOUNT_TIME_WINDOW"
 
     target_status = "CANCELED" if item.is_cancel else item.reconcile_source
 
     if matched_tx_id is not None:
         cursor.execute(
             """
-            SELECT card_last4, raw_merchant_name, account_code, account_name,
-                   vat_deduction_type, non_deduct_reason, counterparty_info, reconcile_status
+            SELECT card_last4, approval_no, transacted_at, biz_reg_no, raw_merchant_name,
+                   account_code, account_name, vat_deduction_type, non_deduct_reason,
+                   counterparty_info, reconcile_status
             FROM card_transactions WHERE tx_id = ?
             """,
             (matched_tx_id,),
         )
         existing_tx = cursor.fetchone()
         old_card = str(existing_tx["card_last4"] or "0000") if existing_tx else "0000"
+        old_app = str(existing_tx["approval_no"] or "").strip() if existing_tx else ""
+        old_dt = str(existing_tx["transacted_at"] or "") if existing_tx else ""
+        old_biz = str(existing_tx["biz_reg_no"] or "").strip() if existing_tx else ""
         old_status = str(existing_tx["reconcile_status"] or "") if existing_tx else ""
         resolved_card = (
             item.card_last4
@@ -269,7 +385,26 @@ def reconcile_single_item(
             and (old_card == "0000" or old_status == "EMAIL_ORDER")
             else old_card
         )
-        old_merchant = str(existing_tx["raw_merchant_name"] or "") if existing_tx else ""
+        inc_dt = item.transacted_at[:19].replace("T", " ")
+        resolved_dt = (
+            inc_dt
+            if (
+                len(inc_dt) >= 19
+                and inc_dt[11:19] not in ("00:00:00", "12:00:00")
+                and (len(old_dt) < 19 or old_dt[11:19] in ("00:00:00", "12:00:00"))
+            )
+            else (old_dt or inc_dt)
+        )
+        if old_biz == "1208800767" and clean_biz_no == "1058765162":
+            resolved_biz_no: Optional[str] = old_biz
+        else:
+            resolved_biz_no = clean_biz_no or (old_biz or None)
+
+        old_merchant = (
+            normalize_merchant_display_name(existing_tx["raw_merchant_name"])
+            if existing_tx
+            else ""
+        )
         old_code = str(existing_tx["account_code"] or "999") if existing_tx else "999"
         old_name = str(existing_tx["account_name"] or "미분류") if existing_tx else "미분류"
         old_vat = (
@@ -282,43 +417,58 @@ def reconcile_single_item(
 
         new_merchant = old_merchant
         is_statement_sync = item.reconcile_source != "OCR_MATCHED"
-        incoming_m = str(item.merchant_name or "")
-        preserve_existing_detail = bool(
-            not item.approval_no
-            and _POSTPAID_ISSUER_AGGREGATOR_RE.search(incoming_m)
-            and _POSTPAID_DETAIL_MERCHANT_RE.search(old_merchant)
-        )
+        incoming_m = normalize_merchant_display_name(item.merchant_name or "")
+        inc_app = str(item.approval_no or "").strip()
         upgrade_aggregator_to_detail = bool(
-            item.approval_no
+            inc_app
             and _POSTPAID_DETAIL_MERCHANT_RE.search(incoming_m)
             and _POSTPAID_ISSUER_AGGREGATOR_RE.search(old_merchant)
         )
-        if (
-            is_statement_sync
-            and incoming_m
-            and incoming_m != "미상가맹점"
-            and not preserve_existing_detail
-        ):
-            if "보험" in incoming_m or old_code == "999" or upgrade_aggregator_to_detail:
-                new_merchant = incoming_m
+        if is_statement_sync and incoming_m and incoming_m != "미상가맹점":
+            if old_status == "SMS_ONLY":
+                if "보험" in incoming_m or old_code == "999" or upgrade_aggregator_to_detail:
+                    new_merchant = incoming_m
+            elif inc_app and not old_app:
+                new_merchant = choose_preferred_merchant_name(incoming_m, old_merchant)
+            elif old_app and not inc_app:
+                new_merchant = choose_preferred_merchant_name(old_merchant, incoming_m)
+            else:
+                new_merchant = choose_preferred_merchant_name(incoming_m, old_merchant)
 
+        prev_code = old_code
+        prev_auto_memo = (
+            generate_default_memo(prev_code, old_merchant, False) if prev_code != "999" else None
+        )
         re_eval = evaluate_tax_rules(
             cursor,
             new_merchant,
-            clean_biz_no,
+            resolved_biz_no,
             biz_category=item.biz_category,
             biz_item=item.biz_item,
         )
-        if is_statement_sync and (
-            old_code == "999"
-            or (new_merchant != old_merchant and re_eval["account_code"] != "999")
+        if (
+            is_statement_sync
+            and old_code != "900"
+            and (
+                old_code == "999"
+                or (
+                    new_merchant != old_merchant
+                    and re_eval["account_code"] != "999"
+                    and (not old_memo or old_memo == prev_auto_memo or upgrade_aggregator_to_detail)
+                )
+            )
         ):
             old_code = re_eval["account_code"]
             old_name = re_eval["account_name"]
             old_vat = re_eval["vat_deduction_type"]
             old_reason = re_eval["non_deduct_reason"]
 
-        if is_statement_sync and (not old_memo or upgrade_aggregator_to_detail):
+        code_upgraded_from_auto = old_code != prev_code and (
+            not old_memo or old_memo == prev_auto_memo
+        )
+        if is_statement_sync and (
+            not old_memo or upgrade_aggregator_to_detail or code_upgraded_from_auto
+        ):
             old_memo = generate_default_memo(
                 old_code, new_merchant, re_eval.get("require_memo_prompt", False)
             )
@@ -331,17 +481,21 @@ def reconcile_single_item(
                 UPDATE card_transactions
                 SET card_last4 = ?,
                     approval_no = COALESCE(?, approval_no),
-                    biz_reg_no = COALESCE(?, biz_reg_no),
+                    transacted_at = ?,
+                    biz_reg_no = ?,
                     raw_merchant_name = ?,
                     account_code = ?,
                     account_name = ?,
                     is_vehicle_expense = ?,
-                    counterparty_info = COALESCE(counterparty_info, ?),
+                    counterparty_info = ?,
                     total_amount = ?,
                     supply_value = ?,
                     vat_amount = ?,
-                    vat_deduction_type = 'EXEMPT',
-                    non_deduct_reason = COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX'),
+                    vat_deduction_type = CASE WHEN ? = '900' THEN 'NON_DEDUCTIBLE' ELSE 'EXEMPT' END,
+                    non_deduct_reason = CASE
+                        WHEN ? = '900' THEN 'PERSONAL_USE'
+                        ELSE COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX')
+                    END,
                     reconcile_status = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE tx_id = ?
@@ -349,7 +503,8 @@ def reconcile_single_item(
                 (
                     resolved_card,
                     item.approval_no,
-                    clean_biz_no,
+                    resolved_dt,
+                    resolved_biz_no,
                     new_merchant,
                     old_code,
                     old_name,
@@ -358,6 +513,8 @@ def reconcile_single_item(
                     item.total_amount,
                     supply_val,
                     vat_val,
+                    old_code,
+                    old_code,
                     target_status,
                     matched_tx_id,
                 ),
@@ -369,17 +526,21 @@ def reconcile_single_item(
                 UPDATE card_transactions
                 SET card_last4 = ?,
                     approval_no = COALESCE(?, approval_no),
-                    biz_reg_no = COALESCE(?, biz_reg_no),
+                    transacted_at = ?,
+                    biz_reg_no = ?,
                     raw_merchant_name = ?,
                     account_code = ?,
                     account_name = ?,
                     is_vehicle_expense = ?,
-                    counterparty_info = COALESCE(counterparty_info, ?),
+                    counterparty_info = ?,
                     total_amount = ?,
                     supply_value = ?,
                     vat_amount = ?,
                     vat_deduction_type = 'NON_DEDUCTIBLE',
-                    non_deduct_reason = COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX'),
+                    non_deduct_reason = CASE
+                        WHEN ? = '900' THEN 'PERSONAL_USE'
+                        ELSE COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX')
+                    END,
                     reconcile_status = ?,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE tx_id = ?
@@ -387,7 +548,8 @@ def reconcile_single_item(
                 (
                     resolved_card,
                     item.approval_no,
-                    clean_biz_no,
+                    resolved_dt,
+                    resolved_biz_no,
                     new_merchant,
                     old_code,
                     old_name,
@@ -396,6 +558,7 @@ def reconcile_single_item(
                     item.total_amount,
                     supply_val,
                     vat_val,
+                    old_code,
                     target_status,
                     matched_tx_id,
                 ),
@@ -407,14 +570,15 @@ def reconcile_single_item(
                 UPDATE card_transactions
                 SET card_last4 = ?,
                     approval_no = COALESCE(?, approval_no),
-                    biz_reg_no = COALESCE(?, biz_reg_no),
+                    transacted_at = ?,
+                    biz_reg_no = ?,
                     raw_merchant_name = ?,
                     account_code = ?,
                     account_name = ?,
                     is_vehicle_expense = ?,
                     vat_deduction_type = ?,
                     non_deduct_reason = ?,
-                    counterparty_info = COALESCE(counterparty_info, ?),
+                    counterparty_info = ?,
                     total_amount = ?,
                     supply_value = ?,
                     vat_amount = ?,
@@ -425,7 +589,8 @@ def reconcile_single_item(
                 (
                     resolved_card,
                     item.approval_no,
-                    clean_biz_no,
+                    resolved_dt,
+                    resolved_biz_no,
                     new_merchant,
                     old_code,
                     old_name,

@@ -190,3 +190,220 @@ def test_reconcile_postpaid_card_issuer_and_transit_detail_merge(db_conn):
     assert row_hp["account_code"] == "822"
     assert bool(row_hp["is_vehicle_expense"]) is True
 
+
+def test_reconcile_bidirectional_coupang_hometax_and_card_slip_merge(db_conn):
+    """Verify Coupang Pay (Hometax) and Coupang Corp (Card Slip) merge in either upload order."""
+    cur = db_conn.cursor()
+
+    # Case A: Hometax (no approval_no, 12:00:00, 쿠팡페이 주식회사) -> Card Slip (46439734, 16:32:00, 쿠팡　주식회사)
+    ht_item = ReconcileItem(
+        card_last4="2949",
+        approval_no=None,
+        transacted_at="2026-10-02 12:00:00",
+        merchant_name="쿠팡페이 주식회사",
+        biz_reg_no="1208800767",
+        total_amount=14420,
+        supply_value=13109,
+        vat_amount=1311,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r_ht = reconcile_single_item(cur, ht_item)
+    assert r_ht["action"] == "inserted"
+    tx_a = r_ht["tx_id"]
+
+    slip_item = ReconcileItem(
+        card_last4="2949",
+        approval_no="46439734",
+        transacted_at="2026-10-02 16:32:00",
+        merchant_name="쿠팡\u3000주식회사",
+        biz_reg_no=None,
+        total_amount=14420,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r_slip = reconcile_single_item(cur, slip_item)
+    assert r_slip["action"] == "updated"
+    assert r_slip["tx_id"] == tx_a
+
+    merged_a = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_a,)).fetchone()
+    )
+    assert merged_a["raw_merchant_name"] == "쿠팡 주식회사"
+    assert merged_a["approval_no"] == "46439734"
+    assert merged_a["transacted_at"] == "2026-10-02 16:32:00"
+    assert merged_a["biz_reg_no"] == "1208800767"
+
+    # Case B: Reverse order — Card Slip first -> Hometax second
+    slip_first = ReconcileItem(
+        card_last4="2949",
+        approval_no="46577202",
+        transacted_at="2026-10-02 16:55:00",
+        merchant_name="쿠팡\u3000주식회사",
+        biz_reg_no=None,
+        total_amount=38900,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r_b1 = reconcile_single_item(cur, slip_first)
+    assert r_b1["action"] == "inserted"
+    tx_b = r_b1["tx_id"]
+
+    ht_second = ReconcileItem(
+        card_last4="2949",
+        approval_no=None,
+        transacted_at="2026-10-02 12:00:00",
+        merchant_name="쿠팡페이 주식회사",
+        biz_reg_no="1058765162",
+        total_amount=38900,
+        supply_value=35364,
+        vat_amount=3536,
+        tax_type_code="GENERAL",
+        biz_status="ACTIVE",
+    )
+    r_b2 = reconcile_single_item(cur, ht_second)
+    assert r_b2["action"] == "updated"
+    assert r_b2["tx_id"] == tx_b
+
+    merged_b = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_b,)).fetchone()
+    )
+    assert merged_b["raw_merchant_name"] == "쿠팡 주식회사"
+    assert merged_b["approval_no"] == "46577202"
+    assert merged_b["transacted_at"] == "2026-10-02 16:55:00"
+    assert merged_b["biz_reg_no"] == "1058765162"
+
+    cnt = cur.execute("SELECT COUNT(*) FROM card_transactions").fetchone()[0]
+    assert cnt == 2
+
+
+def test_deduplicate_ledger_transactions_and_ecommerce_matching(db_conn, tmp_path):
+    """Verify existing duplicate Coupang/PG/Email pairs merge cleanly and orphaned HTMLs are pruned."""
+    from sololedger.scraper_service import (
+        deduplicate_ledger_transactions,
+        generate_electronic_statement_for_tx,
+        reconcile_scraped_ecommerce_orders,
+    )
+    from sololedger.sms_parser import register_corp_card, save_corp_card_policy
+
+    cur = db_conn.cursor()
+    archive_dir = tmp_path / "archive"
+    save_corp_card_policy({"corp_only_mode": True}, archive_dir=archive_dir)
+    register_corp_card("2949", issuer="CORP", archive_dir=archive_dir)
+    register_corp_card("1175", issuer="WOORI", archive_dir=archive_dir)
+
+    cur.execute(
+        "INSERT INTO merchants (biz_reg_no, merchant_name, tax_type_code, biz_status) "
+        "VALUES ('1208800767', '쿠팡 주식회사', 'GENERAL', 'ACTIVE')"
+    )
+
+    # Pre-existing duplicate pair (#849-style Hometax + #1835-style Card Slip) + EMAIL_ORDER triple
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status, exported_year_month
+        ) VALUES (
+            '2949', NULL, '2026-10-02 12:00:00', '쿠팡페이 주식회사', '1208800767',
+            14420, 13109, 1311, '830', '소모품비', 'DEDUCTIBLE',
+            '르그랑 아펠라 SIMPLE 2구 매입콘센트 마그네슘, 4개', 'HOMETAX_VERIFIED', '202610'
+        )
+        """
+    )
+    ht_id = int(cur.lastrowid)
+    generate_electronic_statement_for_tx(
+        cur,
+        tx_id=ht_id,
+        item_name="르그랑 아펠라 SIMPLE 2구 매입콘센트 마그네슘, 4개",
+        line_items=[{"item": "르그랑 아펠라 SIMPLE 2구 매입콘센트 마그네슘, 4개", "qty": 1, "price": 14420}],
+        archive_dir=archive_dir,
+    )
+
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '46439734', '2026-10-02 16:32:00', '쿠팡\u3000주식회사', NULL,
+            14420, 13109, 1311, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    slip_id = int(cur.lastrowid)
+
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '1175', NULL, '2026-10-02 16:32:18', '쿠팡\u3000주식회사', '1208800767',
+            14420, 13109, 1311, '830', '소모품비', 'DEDUCTIBLE',
+            '르그랑 아펠라 SIMPLE 2구 매입콘센트 마그네슘, 4개', 'EMAIL_ORDER'
+        )
+        """
+    )
+
+    # Also insert full-width '（주）오아시스' slip to verify e-commerce order shop matching
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '53898197', '2026-07-05 21:31:00', '（주）오아시스', NULL,
+            24410, 22191, 2219, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    oasis_id = int(cur.lastrowid)
+
+    dedup_res = deduplicate_ledger_transactions(cur, archive_dir=archive_dir)
+    assert dedup_res["merged_count"] == 2
+
+    rows = [dict(r) for r in cur.execute("SELECT * FROM card_transactions ORDER BY tx_id").fetchall()]
+    assert len(rows) == 2
+
+    cp_row = next(r for r in rows if r["tx_id"] == slip_id)
+    assert cp_row["raw_merchant_name"] == "쿠팡 주식회사"
+    assert cp_row["approval_no"] == "46439734"
+    assert cp_row["transacted_at"] == "2026-10-02 16:32:00"
+    assert cp_row["biz_reg_no"] == "1208800767"
+    assert cp_row["account_code"] == "830"
+    assert cp_row["exported_year_month"] == "202610"
+    assert "르그랑 아펠라" in cp_row["counterparty_info"]
+
+    # Verify orphaned 쿠팡페이 statement file was cleaned up and only 쿠팡 statement remains
+    by_card_htmls = list((archive_dir / "normalized" / "by_card").rglob("거래명세서_*.html"))
+    assert len(by_card_htmls) == 1
+    assert "쿠팡페이" not in by_card_htmls[0].name
+    assert "쿠팡_" in by_card_htmls[0].name
+    all_norm_htmls = list((archive_dir / "normalized").rglob("거래명세서_*.html"))
+    assert all("쿠팡페이" not in f.name for f in all_norm_htmls)
+
+    # Verify full-width '（주）오아시스' matches '오아시스마켓' email order without creating a duplicate
+    ecom_res = reconcile_scraped_ecommerce_orders(
+        cur,
+        "",
+        archive_dir=archive_dir,
+        orders_list=[
+            {
+                "주문일시": "2026-07-05 21:31:10",
+                "상품명": "쫄깃한 우리밀 쫄면 외 5건",
+                "결제금액": 24410,
+                "상점명": "오아시스마켓",
+                "카드사": "우리법인(2949)",
+                "법인카드확정여부": True,
+            }
+        ],
+        auto_create_all=True,
+    )
+    assert ecom_res["created_count"] == 0
+    assert oasis_id in ecom_res["updated_tx_ids"]
+
+

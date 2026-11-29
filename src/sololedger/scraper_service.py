@@ -25,6 +25,8 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+from collections import defaultdict
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -47,7 +49,13 @@ from sololedger.importers import (
 from sololedger.merchant_service import ACCOUNT_CODE_NAMES
 from sololedger.models import ReconcileItem
 from sololedger.nts_client import validate_biz_reg_no_checksum
-from sololedger.reconciler import reconcile_single_item
+from sololedger.reconciler import (
+    _PG_OR_BARE_MERCHANT_RE,
+    _merchant_similarity_rank,
+    choose_preferred_merchant_name,
+    normalize_merchant_display_name,
+    reconcile_single_item,
+)
 from sololedger.sms_parser import (
     format_card_label,
     is_allowed_corporate_card,
@@ -57,7 +65,11 @@ from sololedger.sms_parser import (
     register_corp_card,
     sanitize_card_folder_name,
 )
-from sololedger.tax_engine import calculate_supply_and_vat, evaluate_tax_rules
+from sololedger.tax_engine import (
+    calculate_supply_and_vat,
+    evaluate_tax_rules,
+    generate_default_memo,
+)
 from sololedger.telegram_bot import _detect_memo_account_override
 
 SUPPORTED_SCRAPER_TARGETS: Dict[str, Dict[str, str]] = {
@@ -1692,7 +1704,12 @@ _ONLINE_OR_PG_MERCHANT_KEYWORDS = (
 
 
 def _norm_merchant_token(name: str) -> str:
-    return re.sub(r"\(주\)|㈜|주식회사|\(유\)|유한회사|[\s\-_()\[\]]+", "", str(name or "")).lower()
+    return re.sub(
+        r"[(\uff08]\s*주\s*[)\uff09]|㈜|주식회사|[(\uff08]\s*유\s*[)\uff09]|유한회사|"
+        r"[\s\u3000\-_()\[\]\uff08\uff09]+",
+        "",
+        str(name or ""),
+    ).lower()
 
 
 def _norm_alnum_ko(text: str) -> str:
@@ -2021,6 +2038,22 @@ def _latest_non_email_statement_date(cursor: sqlite3.Cursor) -> str:
     return str(row[0]) if row and row[0] else "0000-00-00"
 
 
+def _has_real_time_part(dt_str: str) -> bool:
+    s = str(dt_str or "").strip().replace("T", " ")
+    return len(s) >= 19 and s[11:19] not in ("00:00:00", "12:00:00")
+
+
+def _timestamps_within_seconds(dt_a: str, dt_b: str, max_sec: float = 300.0) -> bool:
+    if not (_has_real_time_part(dt_a) and _has_real_time_part(dt_b)):
+        return False
+    try:
+        ta = datetime.strptime(str(dt_a)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+        tb = datetime.strptime(str(dt_b)[:19].replace("T", " "), "%Y-%m-%d %H:%M:%S")
+        return abs((ta - tb).total_seconds()) <= max_sec
+    except ValueError:
+        return False
+
+
 def _tx_candidate_passes_filter(
     cand: sqlite3.Row,
     *,
@@ -2032,6 +2065,7 @@ def _tx_candidate_passes_filter(
     hint_issuer: str,
     corp_only_mode: bool,
     archive_dir: Optional[Path],
+    entry_dt: str = "",
 ) -> bool:
     """Return True if a ledger transaction row is a valid merchant & card match candidate."""
     cand_merch = str(cand["raw_merchant_name"] or "")
@@ -2039,13 +2073,25 @@ def _tx_candidate_passes_filter(
     norm_cand = _norm_merchant_token(cand_merch)
     cand_app = str(cand["approval_no"] or "").strip()
     is_app_match = bool(app_no and cand_app == app_no)
+    is_shop_match = bool(
+        len(norm_shop) >= 2
+        and len(norm_cand) >= 2
+        and (norm_shop in norm_cand or norm_cand in norm_shop)
+    )
 
     if not is_app_match:
         cand_last4 = str(cand["card_last4"] or "").strip()
         if hint_last4 and cand_last4 and cand_last4 != "0000":
             matched_hint = match_registered_corp_card_code(hint_last4, archive_dir=archive_dir) or hint_last4
             if cand_last4 != matched_hint and cand_last4 != hint_last4:
-                return False
+                same_sec_corp_token = (
+                    (is_coupang_order or is_shop_match)
+                    and _timestamps_within_seconds(entry_dt, str(cand["transacted_at"] or ""), 300.0)
+                    and is_allowed_corporate_card(hint_last4, archive_dir=archive_dir)
+                    and is_allowed_corporate_card(cand_last4, archive_dir=archive_dir)
+                )
+                if not same_sec_corp_token:
+                    return False
         if (
             corp_only_mode
             and cand_last4
@@ -2058,11 +2104,6 @@ def _tx_candidate_passes_filter(
             if cand_issuer in _CARD_ISSUER_CONFLICT_SET and cand_issuer != hint_issuer:
                 return False
 
-    is_shop_match = bool(
-        len(norm_shop) >= 2
-        and len(norm_cand) >= 2
-        and (norm_shop in norm_cand or norm_cand in norm_shop)
-    )
     if is_app_match or is_shop_match:
         return True
 
@@ -2362,6 +2403,7 @@ def reconcile_scraped_ecommerce_orders(
                     hint_issuer=entry["hint_issuer"],
                     corp_only_mode=corp_only,
                     archive_dir=archive_dir,
+                    entry_dt=entry["norm_dt"],
                 ):
                     return cand
         return None
@@ -2722,6 +2764,7 @@ def reconcile_scraped_ecommerce_orders(
                     hint_issuer=entry["hint_issuer"],
                     corp_only_mode=corp_only,
                     archive_dir=archive_dir,
+                    entry_dt=entry["norm_dt"],
                 ):
                     continue
                 cand_amt = int(cand["total_amount"])
@@ -3386,6 +3429,623 @@ def generate_electronic_slips_for_ledger(
     }
 
 
+_KNOWN_SYSTEM_AUTO_MEMOS = frozenset(
+    {
+        "내장목공사·인테리어 현장 자재 및 공구 구입",
+        "인테리어 현장 준공·마감 청소자재 구입",
+        "사무실 소모품 및 생활잡화 구입",
+        "업무용 IT구독·통신·교통 수수료",
+        "업무용 IT구독·통신 수수료",
+        "현장 시공·디자인 업무 식대 및 복리후생",
+        "업무용승용차 주유비",
+        "차량 주차료",
+        "하이패스 통행료",
+        "업무용승용차 자동차세 납부",
+        "업무용 대중교통·여비교통비",
+        "대중교통(버스·지하철) 교통카드 이용",
+        "출장·여비 여행플랫폼 수수료",
+        "법인 등기부등본·제증명 발급 수수료",
+        "사적사용·가사경비 제외 (대표자 가지급금/가수금 정산)",
+    }
+)
+
+
+def _extract_best_statement_meta(
+    cursor: sqlite3.Cursor, tx_id_a: int, tx_id_b: int
+) -> Optional[Dict[str, Any]]:
+    """Return the richer STATEMENT metadata (line_items & marketplace_seller) across two tx_ids."""
+    candidates: List[Dict[str, Any]] = []
+    for tid in (tx_id_a, tx_id_b):
+        cursor.execute(
+            """
+            SELECT tx_id, line_items_json, raw_ocr_response
+            FROM receipt_ocr_metadata
+            WHERE tx_id = ? AND source_channel = 'STATEMENT'
+            ORDER BY receipt_id DESC LIMIT 1
+            """,
+            (tid,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            continue
+        lines: List[Dict[str, Any]] = []
+        mp_seller = ""
+        if row["line_items_json"]:
+            try:
+                parsed = json.loads(str(row["line_items_json"]))
+                if isinstance(parsed, list):
+                    lines = parsed
+            except Exception:
+                pass
+        if row["raw_ocr_response"]:
+            try:
+                parsed_ocr = json.loads(str(row["raw_ocr_response"]))
+                if isinstance(parsed_ocr, dict):
+                    mp_seller = str(parsed_ocr.get("marketplace_seller") or "").strip()
+            except Exception:
+                pass
+        candidates.append({"tx_id": tid, "line_items": lines, "marketplace_seller": mp_seller})
+    if not candidates:
+        return None
+    candidates.sort(
+        key=lambda c: (
+            len(c["line_items"]),
+            1 if c["marketplace_seller"] else 0,
+            1 if c["tx_id"] == tx_id_a else 0,
+        ),
+        reverse=True,
+    )
+    return candidates[0]
+
+
+def _cleanup_orphan_archive_files(
+    cursor: sqlite3.Cursor,
+    candidate_arch_names: set[str],
+    candidate_orig_paths: set[str],
+    archive_dir: Optional[Path] = None,
+) -> int:
+    """Remove orphaned auto-generated HTML slip/statement files no longer referenced in DB."""
+    base_dir = archive_dir or settings.archive_dir
+    removed = 0
+
+    if candidate_arch_names:
+        cursor.execute(
+            """
+            SELECT t.card_last4, r.archived_file_name
+            FROM receipt_ocr_metadata r
+            LEFT JOIN card_transactions t ON t.tx_id = r.tx_id
+            WHERE r.archived_file_name IS NOT NULL
+            """
+        )
+        active_names: set[str] = set()
+        active_card_files: set[tuple[str, str]] = set()
+        for r in cursor.fetchall():
+            fname = str(r["archived_file_name"] or "").strip()
+            if fname:
+                active_names.add(fname)
+                c_folder = sanitize_card_folder_name(str(r["card_last4"] or "0000"))
+                active_card_files.add((c_folder, fname))
+
+        norm_root = base_dir / "normalized"
+        if norm_root.exists():
+            target_names = {f for f in candidate_arch_names if f}
+            for p in norm_root.rglob("*"):
+                if not p.is_file() or p.name not in target_names:
+                    continue
+                fname = p.name
+                parent_name = p.parent.name
+                is_in_by_card = p.parent.parent.name == "by_card"
+                still_active = (
+                    (parent_name, fname) in active_card_files
+                    if is_in_by_card
+                    else (fname in active_names)
+                )
+                if not still_active:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+
+    for orig_p_str in candidate_orig_paths:
+        if not orig_p_str:
+            continue
+        p_obj = Path(orig_p_str)
+        if p_obj.suffix.lower() not in (".html", ".htm"):
+            continue
+        if not (
+            p_obj.name.startswith("card_slip_tx_") or p_obj.name.startswith("statement_tx_")
+        ):
+            continue
+        cursor.execute(
+            "SELECT 1 FROM receipt_ocr_metadata WHERE original_file_path = ? LIMIT 1",
+            (orig_p_str,),
+        )
+        if cursor.fetchone() is None and p_obj.is_file():
+            p_obj.unlink(missing_ok=True)
+            removed += 1
+
+    return removed
+
+
+def _merge_duplicate_tx_pair(
+    cursor: sqlite3.Cursor,
+    keep_row: Dict[str, Any],
+    drop_row: Dict[str, Any],
+    stale_arch_names: set[str],
+    stale_orig_paths: set[str],
+    archive_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Merge `drop_row` into `keep_row`, delete `drop_row`, and return updated `keep_row`."""
+    keep_id = int(keep_row["tx_id"])
+    drop_id = int(drop_row["tx_id"])
+
+    keep_app = str(keep_row.get("approval_no") or "").strip()
+    drop_app = str(drop_row.get("approval_no") or "").strip()
+    resolved_app = keep_app or drop_app or None
+
+    keep_dt = str(keep_row.get("transacted_at") or "")
+    drop_dt = str(drop_row.get("transacted_at") or "")
+    keep_status = str(keep_row.get("reconcile_status") or "")
+    drop_status = str(drop_row.get("reconcile_status") or "")
+
+    if _has_real_time_part(keep_dt) and keep_status != "EMAIL_ORDER":
+        resolved_dt = keep_dt
+    elif _has_real_time_part(drop_dt) and drop_status != "EMAIL_ORDER":
+        resolved_dt = drop_dt
+    elif _has_real_time_part(keep_dt):
+        resolved_dt = keep_dt
+    elif _has_real_time_part(drop_dt):
+        resolved_dt = drop_dt
+    else:
+        resolved_dt = keep_dt or drop_dt
+
+    keep_card = str(keep_row.get("card_last4") or "0000").strip()
+    drop_card = str(drop_row.get("card_last4") or "0000").strip()
+    if keep_status == "EMAIL_ORDER" and drop_status != "EMAIL_ORDER" and drop_card != "0000":
+        resolved_card = drop_card
+    elif drop_status == "EMAIL_ORDER" and keep_status != "EMAIL_ORDER" and keep_card != "0000":
+        resolved_card = keep_card
+    elif "*" in keep_card and drop_card != "0000" and "*" not in drop_card:
+        resolved_card = drop_card
+    elif keep_card != "0000":
+        resolved_card = keep_card
+    else:
+        resolved_card = drop_card
+
+    if keep_app and not drop_app:
+        slip_m, ht_m = str(keep_row["raw_merchant_name"]), str(drop_row["raw_merchant_name"])
+    elif drop_app and not keep_app:
+        slip_m, ht_m = str(drop_row["raw_merchant_name"]), str(keep_row["raw_merchant_name"])
+    else:
+        slip_m, ht_m = str(keep_row["raw_merchant_name"]), str(drop_row["raw_merchant_name"])
+    resolved_merchant = choose_preferred_merchant_name(slip_m, ht_m)
+
+    kb = str(keep_row.get("biz_reg_no") or "").strip()
+    db = str(drop_row.get("biz_reg_no") or "").strip()
+    non_empty_biz = {b for b in (kb, db) if b}
+    if "1208800767" in non_empty_biz and non_empty_biz <= {"1208800767", "1058765162"}:
+        resolved_biz: Optional[str] = "1208800767"
+    else:
+        resolved_biz = kb or db or None
+    if resolved_biz:
+        _ensure_merchant_master(cursor, resolved_biz, resolved_merchant)
+
+    best_stmt = _extract_best_statement_meta(cursor, keep_id, drop_id)
+
+    k_code = str(keep_row.get("account_code") or "999")
+    d_code = str(drop_row.get("account_code") or "999")
+    k_memo = str(keep_row.get("counterparty_info") or "").strip()
+    d_memo = str(drop_row.get("counterparty_info") or "").strip()
+    re_eval = evaluate_tax_rules(cursor, resolved_merchant, resolved_biz)
+
+    if "900" in (k_code, d_code):
+        resolved_code = "900"
+        resolved_name = ACCOUNT_CODE_NAMES.get("900", "경비제외")
+        resolved_vat_type = "NON_DEDUCTIBLE"
+        resolved_reason: Optional[str] = "PERSONAL_USE"
+    elif k_code == "999" and d_code == "999":
+        resolved_code = re_eval["account_code"]
+        resolved_name = re_eval["account_name"]
+        resolved_vat_type = re_eval["vat_deduction_type"]
+        resolved_reason = re_eval["non_deduct_reason"]
+    elif k_code == "999" and d_code != "999":
+        if (
+            re_eval["account_code"] not in ("999", d_code)
+            and (not d_memo or d_memo in _KNOWN_SYSTEM_AUTO_MEMOS)
+            and best_stmt is None
+        ):
+            resolved_code = re_eval["account_code"]
+            resolved_name = re_eval["account_name"]
+            resolved_vat_type = re_eval["vat_deduction_type"]
+            resolved_reason = re_eval["non_deduct_reason"]
+        else:
+            resolved_code = d_code
+            resolved_name = ACCOUNT_CODE_NAMES.get(d_code, str(drop_row["account_name"]))
+            resolved_vat_type = str(drop_row["vat_deduction_type"])
+            resolved_reason = drop_row.get("non_deduct_reason")
+    elif d_code == "999" and k_code != "999":
+        if (
+            re_eval["account_code"] not in ("999", k_code)
+            and (not k_memo or k_memo in _KNOWN_SYSTEM_AUTO_MEMOS)
+            and best_stmt is None
+        ):
+            resolved_code = re_eval["account_code"]
+            resolved_name = re_eval["account_name"]
+            resolved_vat_type = re_eval["vat_deduction_type"]
+            resolved_reason = re_eval["non_deduct_reason"]
+        else:
+            resolved_code = k_code
+            resolved_name = ACCOUNT_CODE_NAMES.get(k_code, str(keep_row["account_name"]))
+            resolved_vat_type = str(keep_row["vat_deduction_type"])
+            resolved_reason = keep_row.get("non_deduct_reason")
+    else:
+        if k_code == d_code:
+            pick_src = keep_row
+        elif re_eval["account_code"] == k_code:
+            pick_src = keep_row
+        elif re_eval["account_code"] == d_code:
+            pick_src = drop_row
+        elif d_code == "501" and k_code == "830":
+            pick_src = drop_row
+        else:
+            pick_src = keep_row
+        resolved_code = str(pick_src["account_code"])
+        resolved_name = ACCOUNT_CODE_NAMES.get(resolved_code, str(pick_src["account_name"]))
+        resolved_vat_type = str(pick_src["vat_deduction_type"])
+        resolved_reason = pick_src.get("non_deduct_reason")
+
+    if resolved_code != "900":
+        for src_r in (keep_row, drop_row):
+            if src_r.get("vat_deduction_type") == "EXEMPT" and int(src_r.get("vat_amount") or 0) == 0:
+                resolved_vat_type = "EXEMPT"
+                resolved_reason = resolved_reason or "SIMPLIFIED_TAX"
+                break
+        else:
+            for src_r in (keep_row, drop_row):
+                if (
+                    src_r.get("vat_deduction_type") == "NON_DEDUCTIBLE"
+                    and src_r.get("non_deduct_reason") == "SIMPLIFIED_TAX"
+                ):
+                    resolved_vat_type = "NON_DEDUCTIBLE"
+                    resolved_reason = "SIMPLIFIED_TAX"
+                    break
+
+    k_custom = k_memo and k_memo not in _KNOWN_SYSTEM_AUTO_MEMOS
+    d_custom = d_memo and d_memo not in _KNOWN_SYSTEM_AUTO_MEMOS
+    if k_custom and d_custom:
+        resolved_memo: Optional[str] = k_memo if len(k_memo) >= len(d_memo) else d_memo
+    elif k_custom:
+        resolved_memo = k_memo
+    elif d_custom:
+        resolved_memo = d_memo
+    else:
+        resolved_memo = generate_default_memo(
+            resolved_code, resolved_merchant, bool(re_eval.get("require_memo_prompt", False))
+        ) or k_memo or d_memo or None
+
+    total_amt = int(keep_row["total_amount"])
+    ht_src = drop_row if (keep_app and not drop_app) else keep_row
+    if resolved_vat_type == "EXEMPT":
+        sup_val, vat_val = total_amt, 0
+    elif (
+        str(ht_src.get("vat_deduction_type") or "") == resolved_vat_type
+        and int(ht_src.get("supply_value") or 0) + int(ht_src.get("vat_amount") or 0) == total_amt
+    ):
+        sup_val = int(ht_src["supply_value"])
+        vat_val = int(ht_src["vat_amount"])
+    else:
+        sup_val, vat_val = calculate_supply_and_vat(total_amt, resolved_vat_type)
+
+    resolved_status = (
+        "HOMETAX_VERIFIED"
+        if "HOMETAX_VERIFIED" in (keep_status, drop_status)
+        else (keep_status or drop_status)
+    )
+    resolved_exp_ym = keep_row.get("exported_year_month") or drop_row.get("exported_year_month") or None
+    is_veh = 1 if resolved_code == "822" else 0
+
+    cursor.execute(
+        """
+        UPDATE card_transactions
+        SET card_last4 = ?,
+            approval_no = ?,
+            transacted_at = ?,
+            raw_merchant_name = ?,
+            biz_reg_no = ?,
+            supply_value = ?,
+            vat_amount = ?,
+            account_code = ?,
+            account_name = ?,
+            vat_deduction_type = ?,
+            non_deduct_reason = ?,
+            is_vehicle_expense = ?,
+            counterparty_info = ?,
+            reconcile_status = ?,
+            exported_year_month = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE tx_id = ?
+        """,
+        (
+            resolved_card,
+            resolved_app,
+            resolved_dt,
+            resolved_merchant,
+            resolved_biz,
+            sup_val,
+            vat_val,
+            resolved_code,
+            resolved_name,
+            resolved_vat_type,
+            resolved_reason,
+            is_veh,
+            resolved_memo,
+            resolved_status,
+            resolved_exp_ym,
+            keep_id,
+        ),
+    )
+
+    cursor.execute(
+        """
+        SELECT receipt_id, tx_id, source_channel, original_file_path, archived_file_name
+        FROM receipt_ocr_metadata
+        WHERE tx_id IN (?, ?)
+        """,
+        (keep_id, drop_id),
+    )
+    meta_rows = cursor.fetchall()
+    keep_has_real_upload = any(
+        int(m["tx_id"]) == keep_id and str(m["source_channel"]) not in ("AUTO_SLIP", "STATEMENT")
+        for m in meta_rows
+    )
+    for m in meta_rows:
+        if str(m["source_channel"]) in ("AUTO_SLIP", "STATEMENT"):
+            if m["archived_file_name"]:
+                stale_arch_names.add(str(m["archived_file_name"]))
+            if m["original_file_path"]:
+                stale_orig_paths.add(str(m["original_file_path"]))
+        elif int(m["tx_id"]) == drop_id and not keep_has_real_upload:
+            cursor.execute(
+                "UPDATE receipt_ocr_metadata SET tx_id = ? WHERE receipt_id = ?",
+                (keep_id, int(m["receipt_id"])),
+            )
+            keep_has_real_upload = True
+
+    cursor.execute("DELETE FROM receipt_ocr_metadata WHERE tx_id = ?", (drop_id,))
+    cursor.execute(
+        "DELETE FROM receipt_ocr_metadata WHERE tx_id = ? AND source_channel = 'AUTO_SLIP'",
+        (keep_id,),
+    )
+    cursor.execute("DELETE FROM card_transactions WHERE tx_id = ?", (drop_id,))
+
+    if best_stmt is not None:
+        generate_electronic_statement_for_tx(
+            cursor,
+            tx_id=keep_id,
+            item_name=resolved_memo,
+            account_code=resolved_code,
+            line_items=best_stmt["line_items"] or None,
+            marketplace_seller=best_stmt["marketplace_seller"] or None,
+            archive_dir=archive_dir,
+        )
+
+    cursor.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (keep_id,))
+    return dict(cursor.fetchone())
+
+
+def deduplicate_ledger_transactions(
+    cursor: sqlite3.Cursor,
+    archive_dir: Optional[Path] = None,
+    auto_generate_slips: bool = True,
+) -> Dict[str, Any]:
+    """Merge duplicate Hometax(no approval_no) <-> CardSlip(has approval_no) & EMAIL_ORDER rows."""
+    stale_arch_names: set[str] = set()
+    stale_orig_paths: set[str] = set()
+    merged_pairs: List[Dict[str, Any]] = []
+
+    # Pass 1: Same-day, same-card, same-amount (no approval_no) <-> (with approval_no)
+    cursor.execute(
+        """
+        SELECT * FROM card_transactions
+        WHERE reconcile_status NOT IN ('CANCELED', 'EMAIL_ORDER')
+        ORDER BY tx_id ASC
+        """
+    )
+    non_email_rows = [dict(r) for r in cursor.fetchall()]
+    groups: Dict[tuple[str, str, int], List[Dict[str, Any]]] = defaultdict(list)
+    for r in non_email_rows:
+        dt_key = str(r.get("transacted_at") or "")[:10]
+        c4_key = str(r.get("card_last4") or "0000")
+        amt_key = int(r["total_amount"])
+        groups[(dt_key, c4_key, amt_key)].append(r)
+
+    paired_tx_ids: set[int] = set()
+    for _, grp in groups.items():
+        with_app = [x for x in grp if str(x.get("approval_no") or "").strip()]
+        no_app = [x for x in grp if not str(x.get("approval_no") or "").strip()]
+        if not with_app or not no_app:
+            continue
+        with_app.sort(
+            key=lambda x: (
+                "".join(chr(255 - ord(ch)) for ch in str(x.get("transacted_at") or "")[:19]),
+                int(x["tx_id"]),
+            )
+        )
+        no_app.sort(key=lambda x: int(x["tx_id"]))
+
+        cand_edges: List[tuple[tuple[int, int, int, int], int, int]] = []
+        for w_idx, w_row in enumerate(with_app):
+            for n_idx, n_row in enumerate(no_app):
+                sim = _merchant_similarity_rank(
+                    str(w_row["raw_merchant_name"]), str(n_row["raw_merchant_name"])
+                )
+                cand_edges.append(((sim, abs(w_idx - n_idx), w_idx, n_idx), w_idx, n_idx))
+        cand_edges.sort(key=lambda x: x[0])
+
+        used_w: set[int] = set()
+        used_n: set[int] = set()
+        for _, w_idx, n_idx in cand_edges:
+            if w_idx in used_w or n_idx in used_n:
+                continue
+            used_w.add(w_idx)
+            used_n.add(n_idx)
+            w_row = with_app[w_idx]
+            n_row = no_app[n_idx]
+            updated_keep = _merge_duplicate_tx_pair(
+                cursor,
+                keep_row=w_row,
+                drop_row=n_row,
+                stale_arch_names=stale_arch_names,
+                stale_orig_paths=stale_orig_paths,
+                archive_dir=archive_dir,
+            )
+            paired_tx_ids.add(int(w_row["tx_id"]))
+            paired_tx_ids.add(int(n_row["tx_id"]))
+            merged_pairs.append(
+                {
+                    "keep_tx_id": int(updated_keep["tx_id"]),
+                    "dropped_tx_id": int(n_row["tx_id"]),
+                    "reason": "HOMETAX_CARD_SLIP_PAIR",
+                    "merchant_name": str(updated_keep["raw_merchant_name"]),
+                    "total_amount": int(updated_keep["total_amount"]),
+                }
+            )
+
+    # Pass 2: Masked ISP/Paybooc token card (e.g. '607*') slip <-> same-day PG Hometax row
+    cursor.execute(
+        """
+        SELECT * FROM card_transactions
+        WHERE reconcile_status NOT IN ('CANCELED', 'EMAIL_ORDER')
+        ORDER BY tx_id ASC
+        """
+    )
+    rem_rows = [dict(r) for r in cursor.fetchall()]
+    by_dt_amt: Dict[tuple[str, int], List[Dict[str, Any]]] = defaultdict(list)
+    for r in rem_rows:
+        by_dt_amt[(str(r.get("transacted_at") or "")[:10], int(r["total_amount"]))].append(r)
+
+    for _, grp in by_dt_amt.items():
+        masked_slips = [
+            x
+            for x in grp
+            if int(x["tx_id"]) not in paired_tx_ids
+            and str(x.get("approval_no") or "").strip()
+            and "*" in str(x.get("card_last4") or "")
+        ]
+        pg_no_apps = [
+            x
+            for x in grp
+            if int(x["tx_id"]) not in paired_tx_ids
+            and not str(x.get("approval_no") or "").strip()
+            and _PG_OR_BARE_MERCHANT_RE.search(str(x.get("raw_merchant_name") or ""))
+        ]
+        if len(masked_slips) == 1 and len(pg_no_apps) == 1:
+            w_row, n_row = masked_slips[0], pg_no_apps[0]
+            updated_keep = _merge_duplicate_tx_pair(
+                cursor,
+                keep_row=w_row,
+                drop_row=n_row,
+                stale_arch_names=stale_arch_names,
+                stale_orig_paths=stale_orig_paths,
+                archive_dir=archive_dir,
+            )
+            merged_pairs.append(
+                {
+                    "keep_tx_id": int(updated_keep["tx_id"]),
+                    "dropped_tx_id": int(n_row["tx_id"]),
+                    "reason": "MASKED_TOKEN_CARD_PG_PAIR",
+                    "merchant_name": str(updated_keep["raw_merchant_name"]),
+                    "total_amount": int(updated_keep["total_amount"]),
+                }
+            )
+
+    # Pass 3: EMAIL_ORDER rows duplicating an existing same-day non-EMAIL_ORDER row
+    cursor.execute(
+        "SELECT * FROM card_transactions WHERE reconcile_status = 'EMAIL_ORDER' ORDER BY tx_id ASC"
+    )
+    email_rows = [dict(r) for r in cursor.fetchall()]
+    for er in email_rows:
+        er_dt = str(er.get("transacted_at") or "")
+        er_date = er_dt[:10]
+        er_amt = int(er["total_amount"])
+        er_app = str(er.get("approval_no") or "").strip()
+        er_card = str(er.get("card_last4") or "0000")
+        er_merch = str(er.get("raw_merchant_name") or "")
+
+        cursor.execute(
+            """
+            SELECT * FROM card_transactions
+            WHERE reconcile_status NOT IN ('EMAIL_ORDER', 'CANCELED')
+              AND SUBSTR(transacted_at, 1, 10) = ?
+              AND total_amount = ?
+            ORDER BY tx_id ASC
+            """,
+            (er_date, er_amt),
+        )
+        best_cand: Optional[Dict[str, Any]] = None
+        for cand_r in cursor.fetchall():
+            cand = dict(cand_r)
+            c_app = str(cand.get("approval_no") or "").strip()
+            c_card = str(cand.get("card_last4") or "0000")
+            c_merch = str(cand.get("raw_merchant_name") or "")
+            c_dt = str(cand.get("transacted_at") or "")
+
+            app_eq = bool(er_app and c_app and er_app == c_app)
+            sim_zero = _merchant_similarity_rank(er_merch, c_merch) == 0
+            close_ts = _timestamps_within_seconds(er_dt, c_dt, 300.0)
+            same_or_wild_card = er_card == c_card or "0000" in (er_card, c_card)
+
+            if app_eq or (sim_zero and (same_or_wild_card or close_ts)):
+                best_cand = cand
+                break
+
+        if best_cand is not None:
+            updated_keep = _merge_duplicate_tx_pair(
+                cursor,
+                keep_row=best_cand,
+                drop_row=er,
+                stale_arch_names=stale_arch_names,
+                stale_orig_paths=stale_orig_paths,
+                archive_dir=archive_dir,
+            )
+            merged_pairs.append(
+                {
+                    "keep_tx_id": int(updated_keep["tx_id"]),
+                    "dropped_tx_id": int(er["tx_id"]),
+                    "reason": "EMAIL_ORDER_DUPLICATE",
+                    "merchant_name": str(updated_keep["raw_merchant_name"]),
+                    "total_amount": int(updated_keep["total_amount"]),
+                }
+            )
+
+    # Normalize full-width whitespace on any remaining rows
+    cursor.execute(
+        "SELECT tx_id, raw_merchant_name FROM card_transactions WHERE raw_merchant_name LIKE '%\u3000%'"
+    )
+    for fw_row in cursor.fetchall():
+        norm_m = normalize_merchant_display_name(str(fw_row["raw_merchant_name"]))
+        if norm_m and norm_m != fw_row["raw_merchant_name"]:
+            cursor.execute(
+                "UPDATE card_transactions SET raw_merchant_name = ?, updated_at = CURRENT_TIMESTAMP WHERE tx_id = ?",
+                (norm_m, int(fw_row["tx_id"])),
+            )
+
+    slip_res = (
+        generate_electronic_slips_for_ledger(cursor, archive_dir=archive_dir)
+        if auto_generate_slips
+        else {"generated_slips_count": 0}
+    )
+    orphan_files_removed = _cleanup_orphan_archive_files(
+        cursor, stale_arch_names, stale_orig_paths, archive_dir=archive_dir
+    )
+
+    return {
+        "status": "deduplicated",
+        "merged_count": len(merged_pairs),
+        "orphan_files_removed": orphan_files_removed,
+        "regenerated_slips_count": slip_res["generated_slips_count"],
+        "merged_pairs": merged_pairs,
+    }
+
+
 def ingest_scraped_payload(
     cursor: sqlite3.Cursor,
     target_portal: str,
@@ -3490,7 +4150,7 @@ def ingest_scraped_payload(
                 (upd_id,),
             )
             st_row = cursor.fetchone()
-            if st_row and st_row["biz_reg_no"] and st_row["ocr_biz_reg_no"] != st_row["biz_reg_no"]:
+            if st_row:
                 prev_li = None
                 if st_row["line_items_json"]:
                     try:
@@ -3541,6 +4201,9 @@ def ingest_scraped_payload(
         """
     )
 
+    dedup_res = deduplicate_ledger_transactions(
+        cursor, archive_dir=archive_dir, auto_generate_slips=auto_generate_slips
+    )
     slip_res = (
         generate_electronic_slips_for_ledger(cursor, archive_dir=archive_dir)
         if auto_generate_slips
@@ -3554,6 +4217,8 @@ def ingest_scraped_payload(
         "mode": "CARD_SLIP",
         "scraped_rows_count": len(results),
         "skipped_personal_count": skipped_personal_count,
+        "deduplicated_count": dedup_res["merged_count"],
         "stage_breakdown": stage_counts,
-        "generated_slips_count": slip_res["generated_slips_count"],
+        "generated_slips_count": slip_res["generated_slips_count"]
+        + dedup_res["regenerated_slips_count"],
     }
