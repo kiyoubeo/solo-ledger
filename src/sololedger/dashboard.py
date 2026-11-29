@@ -1740,6 +1740,41 @@ def render_dashboard_html(
     .receipt-img-wrap {{ text-align: center; margin-top: 10px; background: #f8fafc;
                          border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px; }}
     .receipt-img-wrap img {{ max-width: 100%; max-height: 360px; border-radius: 6px; }}
+    @keyframes sl-spin {{
+      from {{ transform: rotate(0deg); }}
+      to {{ transform: rotate(360deg); }}
+    }}
+    body.upload-busy {{ overflow: hidden !important; cursor: wait !important; }}
+    body.upload-modal-lock {{ overflow: hidden !important; }}
+    body.upload-modal-lock > *:not(#upload-status-modal-backdrop) {{
+      pointer-events: none !important;
+      user-select: none !important;
+    }}
+    .upload-status-backdrop {{
+      display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.68);
+      backdrop-filter: blur(2px); z-index: 20000; align-items: center;
+      justify-content: center; padding: 16px; pointer-events: auto;
+    }}
+    .upload-status-backdrop.open {{ display: flex; }}
+    .upload-status-backdrop.busy {{ cursor: wait; user-select: none; }}
+    .upload-spinner {{
+      width: 38px; height: 38px; border-radius: 50%;
+      border: 4px solid #dbeafe; border-top-color: #2563eb;
+      animation: sl-spin 0.85s linear infinite; flex-shrink: 0;
+    }}
+    .upload-progress-track {{
+      width: 100%; height: 10px; background: #e2e8f0;
+      border-radius: 999px; overflow: hidden; margin: 10px 0 6px 0;
+    }}
+    .upload-progress-bar {{
+      height: 100%; width: 0%; background: linear-gradient(90deg, #2563eb, #0ea5e9);
+      border-radius: 999px; transition: width 0.2s ease;
+    }}
+    .upload-file-log {{
+      max-height: 190px; overflow-y: auto; background: #f8fafc;
+      border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px 12px;
+      font-size: 12px; line-height: 1.65; color: #1e293b; margin-top: 10px;
+    }}
     .ctrlf-bar {{
       position: fixed; top: 14px; right: 20px; z-index: 10050; display: none;
       align-items: center; gap: 6px; flex-wrap: wrap; background: #ffffff;
@@ -1862,18 +1897,20 @@ def render_dashboard_html(
         </div>
       </div>
       <div class="action-toolbar no-print">
-        <input type="file" id="receipt-file-input" accept="image/*,.pdf"
+        <input type="file" id="receipt-file-input" accept="image/*,.pdf" multiple
                style="display:none" onchange="uploadReceiptFile(this)" />
-        <input type="file" id="csv-file-input" accept=".csv,.txt,.xls,.xlsx,.html,.json"
+        <input type="file" id="csv-file-input" accept=".csv,.txt,.xls,.xlsx,.html,.json" multiple
                style="display:none" onchange="uploadCsvFile(this)" />
-        <input type="file" id="eml-file-input" accept=".eml,.html,.htm,.txt"
+        <input type="file" id="eml-file-input" accept=".eml,.html,.htm,.txt" multiple
                style="display:none" onchange="uploadEmlFile(this)" />
         <button style="background:#0f766e;"
                 onclick="openCorpCardModal()">💳 법인카드 등록·설정</button>
-        <button onclick="document.getElementById('csv-file-input').click()">
+        <button title="Ctrl·Shift 클릭으로 여러 개의 명세서·홈택스 파일을 한꺼번에 일괄 업로드합니다."
+                onclick="document.getElementById('csv-file-input').click()">
           카드사/홈택스 전표 업로드
         </button>
-        <button onclick="document.getElementById('receipt-file-input').click()">
+        <button title="Ctrl·Shift 클릭으로 여러 개의 영수증 이미지·PDF를 한꺼번에 업로드할 수 있습니다."
+                onclick="document.getElementById('receipt-file-input').click()">
           영수증 업로드(OCR)
         </button>
         <button style="background:#0284c7;"
@@ -2622,7 +2659,8 @@ def render_dashboard_html(
         </div>
         <div style="font-size:12px; color:#334155; margin-bottom:8px;">
           우리·국민·신한·하나·삼성·현대·비씨 법인카드 홈페이지나 홈택스에서 내려받은
-          <code>.xls</code>, <code>.xlsx</code>, <code>.csv</code> 명세서를 업로드하면 법인카드 내역이 등록됩니다.
+          <code>.xls</code>, <code>.xlsx</code>, <code>.csv</code> 명세서를 업로드하면 법인카드 내역이 등록됩니다
+          (<code>Ctrl</code>·<code>Shift</code> 클릭으로 여러 파일 동시 선택 일괄 업로드 지원).
         </div>
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <select id="corp-upload-portal">
@@ -2635,9 +2673,10 @@ def render_dashboard_html(
             <option value="LOTTE_CARD">롯데법인카드 명세서</option>
             <option value="CREFIA">여신금융협회 통합매입내역</option>
           </select>
-          <input type="file" id="corp-stmt-upload-input" accept=".csv,.txt,.xls,.xlsx,.html,.json"
+          <input type="file" id="corp-stmt-upload-input" accept=".csv,.txt,.xls,.xlsx,.html,.json" multiple
                  style="display:none" onchange="uploadCorpStatementFile(this)" />
-          <button onclick="document.getElementById('corp-stmt-upload-input').click()">
+          <button title="여러 개의 법인카드 명세서 파일을 한꺼번에 선택하여 일괄 업로드할 수 있습니다."
+                  onclick="document.getElementById('corp-stmt-upload-input').click()">
             📂 법인카드 명세서 파일 선택 · 업로드
           </button>
           <button class="secondary" onclick="importPhoneSms()">
@@ -2724,6 +2763,51 @@ def render_dashboard_html(
         <div id="bq-graph-results" style="margin-top:8px; font-size:12px; color:#334155;">
           스냅샷 백업 결과 및 다년도 BigQuery 지식그래프 분석 요약이 표시됩니다.
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="upload-status-modal-backdrop" class="upload-status-backdrop no-print"
+       role="alertdialog" aria-modal="true" aria-live="assertive"
+       aria-labelledby="upload-status-title">
+    <div class="modal-card" style="max-width:520px;">
+      <div style="display:flex; align-items:center; gap:14px; margin-bottom:10px;">
+        <div id="upload-status-spinner" class="upload-spinner" aria-hidden="true"></div>
+        <div id="upload-status-done-icon"
+             style="display:none; font-size:32px; line-height:1; flex-shrink:0;">✅</div>
+        <div>
+          <div id="upload-status-title" style="font-size:17px; font-weight:800; color:#0f172a;">
+            업로드 실행 중 (로딩 중...)
+          </div>
+          <div id="upload-status-subtitle" style="font-size:12.5px; color:#475569; margin-top:3px;">
+            완료될 때까지 다른 기능을 클릭할 수 없습니다. 잠시만 기다려 주세요.
+          </div>
+        </div>
+      </div>
+
+      <div id="upload-progress-section">
+        <div class="upload-progress-track">
+          <div id="upload-progress-bar" class="upload-progress-bar"></div>
+        </div>
+        <div style="display:flex; justify-content:space-between; font-size:12px; font-weight:700; color:#1e40af;">
+          <span id="upload-progress-label">파일 준비 중...</span>
+          <span id="upload-progress-percent">0%</span>
+        </div>
+      </div>
+
+      <div id="upload-summary-box" class="slip-box"
+           style="display:none; margin-top:12px; margin-bottom:0; background:#f0fdf4; border-color:#86efac;">
+      </div>
+
+      <div id="upload-file-log" class="upload-file-log" style="display:none;"></div>
+
+      <div id="upload-status-footer"
+           style="display:none; justify-content:flex-end; gap:8px; margin-top:16px;">
+        <button type="button" id="upload-status-confirm-btn"
+                style="min-width:120px; font-weight:800; padding:9px 18px;"
+                onclick="confirmUploadStatusModal()">
+          확인
+        </button>
       </div>
     </div>
   </div>
@@ -3038,20 +3122,22 @@ def render_dashboard_html(
       el.click();
     }}
 
-    function uploadRowStatementFile(inputEl) {{
-      if (!inputEl.files || !inputEl.files[0] || !targetStmtUploadTxId) return;
+    async function uploadRowStatementFile(inputEl) {{
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      if (!files.length || !targetStmtUploadTxId || uploadModalState === 'loading') return;
       const txId = targetStmtUploadTxId;
-      const file = inputEl.files[0];
+      const file = files[0];
       const memoEl = document.getElementById('memo-' + txId);
       const modalItemEl = document.getElementById('modal-stmt-item');
       const accEl = document.getElementById('acc-' + txId);
       const itemHint = (memoEl && memoEl.value.trim())
         || (modalItemEl && activeModalTxId === txId && modalItemEl.value.trim())
         || '';
-      const reader = new FileReader();
-      reader.onload = async function(ev) {{
-        const dataUrl = String(ev.target.result || '');
-        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      openUploadLoadingModal('거래명세서 업로드 실행 중 (로딩 중...)', 1);
+      updateUploadLoadingProgress(1, 1, file.name, false);
+      try {{
+        const b64 = await readFileAsBase64(file);
         const bodyObj = {{
           file_name: file.name,
           file_content_b64: b64,
@@ -3060,14 +3146,41 @@ def render_dashboard_html(
         if (accEl && accEl.value) {{
           bodyObj.account_code = accEl.value;
         }}
-        await fetch('/api/v1/transactions/' + txId + '/statement', {{
+        const res = await fetch('/api/v1/transactions/' + txId + '/statement', {{
           method: 'POST',
           headers: API_HEADERS,
           body: JSON.stringify(bodyObj)
         }});
-        window.location.reload();
-      }};
-      reader.readAsDataURL(file);
+        if (!res.ok) {{
+          const errData = await res.json().catch(() => ({{}}));
+          throw new Error(extractUploadErrorMessage(errData, res.status));
+        }}
+        updateUploadLoadingProgress(1, 1, file.name, true);
+        appendUploadFileLog('✔ <strong>' + escapeUploadHtml(file.name) + '</strong> — 전표 #' + txId + ' 첨부 완료');
+        showUploadCompletionModal({{
+          icon: '✅',
+          title: '업로드 실행 완료',
+          subtitle: '전표 #' + txId + ' 거래명세서 업로드가 완료되었습니다.',
+          summaryHtml: '첨부 파일: <strong>' + escapeUploadHtml(file.name) + '</strong>',
+          boxBg: '#f0fdf4',
+          boxBorder: '#86efac',
+          onConfirm: function() {{ window.location.reload(); }}
+        }});
+      }} catch (err) {{
+        appendUploadFileLog(
+          '<span style="color:#b91c1c;">✖ <strong>' + escapeUploadHtml(file.name)
+          + '</strong> — 실패 (' + escapeUploadHtml(err.message || String(err)) + ')</span>'
+        );
+        showUploadCompletionModal({{
+          icon: '❌',
+          title: '업로드 실패',
+          subtitle: '거래명세서 업로드 중 오류가 발생했습니다.',
+          summaryHtml: '오류 내용: ' + escapeUploadHtml(err.message || String(err)),
+          boxBg: '#fef2f2',
+          boxBorder: '#fca5a5',
+          onConfirm: null
+        }});
+      }}
     }}
 
     function closeReceiptModal() {{
@@ -3092,27 +3205,61 @@ def render_dashboard_html(
       }}
     }}
 
-    function uploadReceiptForActiveTx(inputEl) {{
-      if (!inputEl.files || !inputEl.files[0] || !activeModalTxId) return;
-      const file = inputEl.files[0];
-      const reader = new FileReader();
-      reader.onload = async function(ev) {{
-        const dataUrl = String(ev.target.result || '');
-        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        await fetch('/api/v1/receipts/upload', {{
+    async function uploadReceiptForActiveTx(inputEl) {{
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      if (!files.length || !activeModalTxId || uploadModalState === 'loading') return;
+      const txId = activeModalTxId;
+      const file = files[0];
+      openUploadLoadingModal('영수증 첨부 업로드 실행 중 (로딩 중...)', 1);
+      updateUploadLoadingProgress(1, 1, file.name, false);
+      try {{
+        const b64 = await readFileAsBase64(file);
+        const res = await fetch('/api/v1/receipts/upload', {{
           method: 'POST',
           headers: API_HEADERS,
           body: JSON.stringify({{
             file_name: file.name,
             file_content_b64: b64,
             source_channel: 'WEB_UPLOAD',
-            tx_id: activeModalTxId
+            tx_id: txId
           }})
         }});
-        await openReceiptModal(activeModalTxId);
-        window.location.reload();
-      }};
-      reader.readAsDataURL(file);
+        const data = await res.json().catch(() => ({{}}));
+        if (!res.ok) {{
+          throw new Error(extractUploadErrorMessage(data, res.status));
+        }}
+        updateUploadLoadingProgress(1, 1, file.name, true);
+        appendUploadFileLog(
+          '✔ <strong>' + escapeUploadHtml(file.name) + '</strong> — 전표 #' + txId + ' 영수증 연결 완료'
+        );
+        showUploadCompletionModal({{
+          icon: '✅',
+          title: '업로드 실행 완료',
+          subtitle: '전표 #' + txId + ' 영수증 첨부 및 OCR 반영이 완료되었습니다.',
+          summaryHtml: '첨부 파일: <strong>' + escapeUploadHtml(file.name) + '</strong>',
+          boxBg: '#f0fdf4',
+          boxBorder: '#86efac',
+          onConfirm: async function() {{
+            await openReceiptModal(txId);
+            window.location.reload();
+          }}
+        }});
+      }} catch (err) {{
+        appendUploadFileLog(
+          '<span style="color:#b91c1c;">✖ <strong>' + escapeUploadHtml(file.name)
+          + '</strong> — 실패 (' + escapeUploadHtml(err.message || String(err)) + ')</span>'
+        );
+        showUploadCompletionModal({{
+          icon: '❌',
+          title: '업로드 실패',
+          subtitle: '영수증 첨부 중 오류가 발생했습니다.',
+          summaryHtml: '오류 내용: ' + escapeUploadHtml(err.message || String(err)),
+          boxBg: '#fef2f2',
+          boxBorder: '#fca5a5',
+          onConfirm: null
+        }});
+      }}
     }}
     function applyFilters() {{
       const s = document.getElementById('start-date').value;
@@ -3491,49 +3638,377 @@ def render_dashboard_html(
       }});
       window.location.reload();
     }}
-    function uploadReceiptFile(inputEl) {{
-      if (!inputEl.files || !inputEl.files[0]) return;
-      const file = inputEl.files[0];
-      const reader = new FileReader();
-      reader.onload = async function(ev) {{
-        const dataUrl = String(ev.target.result || '');
-        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        await fetch('/api/v1/receipts/upload', {{
-          method: 'POST',
-          headers: API_HEADERS,
-          body: JSON.stringify({{
-            file_name: file.name,
-            file_content_b64: b64,
-            source_channel: 'WEB_UPLOAD'
-          }})
-        }});
-        window.location.reload();
-      }};
-      reader.readAsDataURL(file);
+    let uploadModalState = 'idle';
+    let uploadModalAfterConfirm = null;
+
+    function escapeUploadHtml(raw) {{
+      return String(raw || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }}
-    function uploadCsvFile(inputEl) {{
-      if (!inputEl.files || !inputEl.files[0]) return;
-      const file = inputEl.files[0];
-      const fName = (file.name || '').toLowerCase();
-      let portal = 'HOMETAX';
-      if (fName.includes('coupang') || fName.includes('쿠팡')) portal = 'COUPANG';
-      else if (fName.includes('naver') || fName.includes('네이버')) portal = 'NAVERPAY';
-      const reader = new FileReader();
-      reader.onload = async function(ev) {{
-        const dataUrl = String(ev.target.result || '');
-        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        await fetch('/api/v1/scraper/ingest', {{
-          method: 'POST',
-          headers: API_HEADERS,
-          body: JSON.stringify({{
-            portal: portal,
-            content_b64: b64,
-            auto_generate_slips: true
-          }})
-        }});
-        window.location.href = '/dashboard?year_month=ALL';
+
+    function extractUploadErrorMessage(data, statusCode) {{
+      if (data && data.detail) {{
+        if (typeof data.detail === 'string') return data.detail;
+        if (data.detail.message) return String(data.detail.message);
+        return JSON.stringify(data.detail);
+      }}
+      return 'HTTP ' + statusCode;
+    }}
+
+    function readFileAsBase64(file) {{
+      return new Promise(function(resolve, reject) {{
+        const reader = new FileReader();
+        reader.onload = function(ev) {{
+          const dataUrl = String((ev && ev.target && ev.target.result) || '');
+          const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+          resolve(b64);
+        }};
+        reader.onerror = function() {{
+          reject(new Error('파일 읽기 오류: ' + (file && file.name ? file.name : 'unknown')));
+        }};
+        reader.readAsDataURL(file);
+      }});
+    }}
+
+    function openUploadLoadingModal(titleText, totalCount) {{
+      uploadModalState = 'loading';
+      uploadModalAfterConfirm = null;
+      if (document.activeElement && typeof document.activeElement.blur === 'function') {{
+        document.activeElement.blur();
+      }}
+      document.body.classList.add('upload-busy', 'upload-modal-lock');
+      const bd = document.getElementById('upload-status-modal-backdrop');
+      const sp = document.getElementById('upload-status-spinner');
+      const ic = document.getElementById('upload-status-done-icon');
+      const ttl = document.getElementById('upload-status-title');
+      const sub = document.getElementById('upload-status-subtitle');
+      const bar = document.getElementById('upload-progress-bar');
+      const lbl = document.getElementById('upload-progress-label');
+      const pct = document.getElementById('upload-progress-percent');
+      const sumBox = document.getElementById('upload-summary-box');
+      const logBox = document.getElementById('upload-file-log');
+      const ftr = document.getElementById('upload-status-footer');
+      if (sp) sp.style.display = 'block';
+      if (ic) ic.style.display = 'none';
+      if (ttl) ttl.textContent = titleText || '업로드 실행 중 (로딩 중...)';
+      if (sub) {{
+        sub.textContent = '완료될 때까지 다른 기능을 클릭할 수 없습니다. 잠시만 기다려 주세요.';
+      }}
+      if (bar) bar.style.width = '0%';
+      if (lbl) lbl.textContent = '총 ' + totalCount + '개 파일 준비 중...';
+      if (pct) pct.textContent = '0%';
+      if (sumBox) {{
+        sumBox.style.display = 'none';
+        sumBox.innerHTML = '';
+      }}
+      if (logBox) {{
+        logBox.style.display = 'none';
+        logBox.innerHTML = '';
+      }}
+      if (ftr) ftr.style.display = 'none';
+      if (bd) bd.classList.add('open', 'busy');
+    }}
+
+    function updateUploadLoadingProgress(currentIndex, totalCount, fileName, completedCurrent) {{
+      const bar = document.getElementById('upload-progress-bar');
+      const lbl = document.getElementById('upload-progress-label');
+      const pct = document.getElementById('upload-progress-percent');
+      const safeTotal = Math.max(1, Number(totalCount || 1));
+      const doneUnits = completedCurrent ? currentIndex : Math.max(0, currentIndex - 0.35);
+      const percent = Math.min(100, Math.max(0, Math.round((doneUnits / safeTotal) * 100)));
+      if (bar) bar.style.width = percent + '%';
+      if (pct) pct.textContent = percent + '%';
+      if (lbl) {{
+        const prefix = '(' + currentIndex + ' / ' + safeTotal + ') ';
+        lbl.textContent = prefix + (completedCurrent ? '처리 완료: ' : '업로드 중: ') + (fileName || '');
+      }}
+    }}
+
+    function appendUploadFileLog(lineHtml) {{
+      const logBox = document.getElementById('upload-file-log');
+      if (!logBox) return;
+      logBox.style.display = 'block';
+      const row = document.createElement('div');
+      row.innerHTML = lineHtml;
+      logBox.appendChild(row);
+      logBox.scrollTop = logBox.scrollHeight;
+    }}
+
+    function showUploadCompletionModal(opts) {{
+      uploadModalState = 'done';
+      uploadModalAfterConfirm = (opts && typeof opts.onConfirm === 'function') ? opts.onConfirm : null;
+      document.body.classList.remove('upload-busy');
+      document.body.classList.add('upload-modal-lock');
+      const bd = document.getElementById('upload-status-modal-backdrop');
+      const sp = document.getElementById('upload-status-spinner');
+      const ic = document.getElementById('upload-status-done-icon');
+      const ttl = document.getElementById('upload-status-title');
+      const sub = document.getElementById('upload-status-subtitle');
+      const bar = document.getElementById('upload-progress-bar');
+      const lbl = document.getElementById('upload-progress-label');
+      const pct = document.getElementById('upload-progress-percent');
+      const sumBox = document.getElementById('upload-summary-box');
+      const ftr = document.getElementById('upload-status-footer');
+      const btn = document.getElementById('upload-status-confirm-btn');
+      if (bd) {{
+        bd.classList.remove('busy');
+        bd.classList.add('open');
+      }}
+      if (sp) sp.style.display = 'none';
+      if (ic) {{
+        ic.textContent = (opts && opts.icon) || '✅';
+        ic.style.display = 'block';
+      }}
+      if (ttl) ttl.textContent = (opts && opts.title) || '업로드 실행 완료';
+      if (sub) sub.textContent = (opts && opts.subtitle) || '업로드 처리가 완료되었습니다.';
+      if (bar) bar.style.width = '100%';
+      if (pct) pct.textContent = '100%';
+      if (lbl) lbl.textContent = '모든 파일 처리 완료';
+      if (sumBox && opts && opts.summaryHtml) {{
+        sumBox.style.background = opts.boxBg || '#f0fdf4';
+        sumBox.style.borderColor = opts.boxBorder || '#86efac';
+        sumBox.innerHTML = opts.summaryHtml;
+        sumBox.style.display = 'block';
+      }}
+      if (ftr) ftr.style.display = 'flex';
+      if (btn) {{
+        setTimeout(function() {{ btn.focus(); }}, 30);
+      }}
+    }}
+
+    function confirmUploadStatusModal() {{
+      if (uploadModalState === 'loading') return;
+      const cb = uploadModalAfterConfirm;
+      uploadModalState = 'idle';
+      uploadModalAfterConfirm = null;
+      document.body.classList.remove('upload-busy', 'upload-modal-lock');
+      const bd = document.getElementById('upload-status-modal-backdrop');
+      if (bd) bd.classList.remove('open', 'busy');
+      if (typeof cb === 'function') {{
+        cb();
+      }}
+    }}
+
+    function detectPortalFromFileName(fileName, explicitPortal) {{
+      const normExplicit = String(explicitPortal || '').trim().toUpperCase();
+      const aliasMap = {{
+        'WOORI_CARD': 'WOORI',
+        'KB_CARD': 'KB',
+        'SHINHAN_CARD': 'SHINHAN',
+        'SAMSUNG_CARD': 'SAMSUNG',
+        'HYUNDAI_CARD': 'HYUNDAI',
+        'LOTTE_CARD': 'LOTTE',
+        'HANA_CARD': 'HANA',
+        'CREFIA': 'CARDSALES'
       }};
-      reader.readAsDataURL(file);
+      if (normExplicit && normExplicit !== 'HOMETAX') {{
+        return aliasMap[normExplicit] || normExplicit;
+      }}
+      const fName = String(fileName || '').toLowerCase();
+      if (fName.includes('coupang') || fName.includes('쿠팡')) return 'COUPANG';
+      if (fName.includes('naver') || fName.includes('네이버')) return 'NAVERPAY';
+      if (fName.includes('woori') || fName.includes('우리')) return 'WOORI';
+      if (fName.includes('kb') || fName.includes('국민')) return 'KB';
+      if (fName.includes('shinhan') || fName.includes('신한')) return 'SHINHAN';
+      if (fName.includes('samsung') || fName.includes('삼성')) return 'SAMSUNG';
+      if (fName.includes('hyundai') || fName.includes('현대')) return 'HYUNDAI';
+      if (fName.includes('lotte') || fName.includes('롯데')) return 'LOTTE';
+      if (fName.includes('hana') || fName.includes('하나')) return 'HANA';
+      return 'HOMETAX';
+    }}
+
+    async function runBatchStatementIngest(files, explicitPortal) {{
+      if (!files || !files.length || uploadModalState === 'loading') return;
+      const total = files.length;
+      openUploadLoadingModal('카드 전표·명세서 업로드 실행 중 (로딩 중...)', total);
+      let successFiles = 0;
+      let failedFiles = 0;
+      let totalScrapedRows = 0;
+      let totalSkippedPersonal = 0;
+      let totalMatchedOrders = 0;
+      let totalCreatedOrders = 0;
+      let totalGeneratedSlips = 0;
+      let lastFileFailed = false;
+
+      for (let i = 0; i < total; i++) {{
+        const file = files[i];
+        const isLast = (i === total - 1);
+        updateUploadLoadingProgress(i + 1, total, file.name, false);
+        try {{
+          const b64 = await readFileAsBase64(file);
+          const portal = detectPortalFromFileName(file.name, explicitPortal);
+          const res = await fetch('/api/v1/scraper/ingest', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              portal: portal,
+              content_b64: b64,
+              auto_generate_slips: isLast
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          successFiles += 1;
+          lastFileFailed = false;
+          totalGeneratedSlips += Number(data.generated_slips_count || 0);
+          if (data.mode === 'ECOMMERCE_ORDER') {{
+            const mCnt = Number(data.matched_orders || 0);
+            const cCnt = Number(data.created_orders || 0);
+            totalMatchedOrders += mCnt;
+            totalCreatedOrders += cCnt;
+            appendUploadFileLog(
+              '✔ <strong>' + escapeUploadHtml(file.name) + '</strong> — 주문 매칭 '
+              + mCnt + '건' + (cCnt > 0 ? ' (신규 ' + cCnt + '건)' : '')
+            );
+          }} else {{
+            const rCnt = Number(data.scraped_rows_count || 0);
+            const sCnt = Number(data.skipped_personal_count || 0);
+            totalScrapedRows += rCnt;
+            totalSkippedPersonal += sCnt;
+            appendUploadFileLog(
+              '✔ <strong>' + escapeUploadHtml(file.name) + '</strong> — 전표 '
+              + rCnt + '건 반영' + (sCnt > 0 ? ' (개인카드 제외 ' + sCnt + '건)' : '')
+            );
+          }}
+        }} catch (err) {{
+          failedFiles += 1;
+          lastFileFailed = true;
+          appendUploadFileLog(
+            '<span style="color:#b91c1c;">✖ <strong>' + escapeUploadHtml(file.name)
+            + '</strong> — 실패 (' + escapeUploadHtml(err.message || String(err)) + ')</span>'
+          );
+        }}
+        updateUploadLoadingProgress(i + 1, total, file.name, true);
+      }}
+
+      if (total > 1 && successFiles > 0 && lastFileFailed) {{
+        try {{
+          const slipRes = await fetch('/api/v1/scraper/generate-slips', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{ force_regenerate: false }})
+          }});
+          const slipData = await slipRes.json().catch(() => ({{}}));
+          totalGeneratedSlips += Number(slipData.generated_slips_count || 0);
+        }} catch (e) {{}}
+      }}
+
+      const summaryLines = [
+        '처리 파일: 총 <strong>' + total + '개</strong> (성공 ' + successFiles + '개 / 실패 ' + failedFiles + '개)'
+      ];
+      if (totalScrapedRows > 0 || totalMatchedOrders === 0) {{
+        summaryLines.push('반영된 카드 전표: 총 <strong>' + totalScrapedRows + '건</strong>');
+      }}
+      if (totalMatchedOrders > 0 || totalCreatedOrders > 0) {{
+        summaryLines.push(
+          '주문 내역 매칭: <strong>' + totalMatchedOrders + '건</strong>'
+          + (totalCreatedOrders > 0 ? ' (신규 ' + totalCreatedOrders + '건)' : '')
+        );
+      }}
+      if (totalSkippedPersonal > 0) {{
+        summaryLines.push('개인카드 자동 제외: ' + totalSkippedPersonal + '건');
+      }}
+      if (totalGeneratedSlips > 0) {{
+        summaryLines.push('전자 매출전표 생성: ' + totalGeneratedSlips + '건');
+      }}
+
+      const allOk = (failedFiles === 0 && successFiles > 0);
+      const partialOk = (failedFiles > 0 && successFiles > 0);
+      showUploadCompletionModal({{
+        icon: allOk ? '✅' : (partialOk ? '⚠️' : '❌'),
+        title: allOk ? '업로드 실행 완료' : (partialOk ? '업로드 완료 (일부 파일 확인 필요)' : '업로드 실패'),
+        subtitle: allOk
+          ? ('선택한 ' + total + '개 파일의 일괄 업로드 및 원장 반영이 완료되었습니다.')
+          : (partialOk
+              ? ('총 ' + total + '개 파일 중 ' + successFiles + '개 성공, ' + failedFiles + '개 실패했습니다.')
+              : '선택한 파일을 처리하지 못했습니다. 파일 형식을 확인해 주세요.'),
+        summaryHtml: summaryLines.join('<br/>'),
+        boxBg: allOk ? '#f0fdf4' : (partialOk ? '#fffbeb' : '#fef2f2'),
+        boxBorder: allOk ? '#86efac' : (partialOk ? '#fcd34d' : '#fca5a5'),
+        onConfirm: successFiles > 0
+          ? function() {{ window.location.href = '/dashboard?year_month=ALL'; }}
+          : null
+      }});
+    }}
+
+    async function uploadReceiptFile(inputEl) {{
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      if (!files.length || uploadModalState === 'loading') return;
+      const total = files.length;
+      openUploadLoadingModal('영수증(OCR) 업로드 실행 중 (로딩 중...)', total);
+      let successFiles = 0;
+      let duplicateFiles = 0;
+      let failedFiles = 0;
+
+      for (let i = 0; i < total; i++) {{
+        const file = files[i];
+        updateUploadLoadingProgress(i + 1, total, file.name, false);
+        try {{
+          const b64 = await readFileAsBase64(file);
+          const res = await fetch('/api/v1/receipts/upload', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              file_name: file.name,
+              file_content_b64: b64,
+              source_channel: 'WEB_UPLOAD'
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (res.status === 409) {{
+            duplicateFiles += 1;
+            appendUploadFileLog(
+              'ℹ️ <strong>' + escapeUploadHtml(file.name) + '</strong> — 이미 등록된 중복 영수증 건너뜀'
+            );
+          }} else if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }} else {{
+            successFiles += 1;
+            appendUploadFileLog(
+              '✔ <strong>' + escapeUploadHtml(file.name) + '</strong> — OCR 분석 및 원장 연결 완료'
+            );
+          }}
+        }} catch (err) {{
+          failedFiles += 1;
+          appendUploadFileLog(
+            '<span style="color:#b91c1c;">✖ <strong>' + escapeUploadHtml(file.name)
+            + '</strong> — 실패 (' + escapeUploadHtml(err.message || String(err)) + ')</span>'
+          );
+        }}
+        updateUploadLoadingProgress(i + 1, total, file.name, true);
+      }}
+
+      const hasError = failedFiles > 0;
+      const summaryLines = [
+        '처리 파일: 총 <strong>' + total + '개</strong> (등록 ' + successFiles + '개'
+        + (duplicateFiles > 0 ? ' / 중복 제외 ' + duplicateFiles + '개' : '')
+        + (failedFiles > 0 ? ' / 실패 ' + failedFiles + '개' : '') + ')'
+      ];
+      showUploadCompletionModal({{
+        icon: !hasError ? '✅' : (successFiles > 0 ? '⚠️' : '❌'),
+        title: !hasError ? '업로드 실행 완료' : (successFiles > 0 ? '업로드 완료 (일부 파일 오류)' : '업로드 실패'),
+        subtitle: !hasError
+          ? ('영수증 ' + total + '개 파일 처리가 완료되었습니다.')
+          : ('총 ' + total + '개 중 ' + failedFiles + '개 파일 처리 중 오류가 발생했습니다.'),
+        summaryHtml: summaryLines.join('<br/>'),
+        boxBg: !hasError ? '#f0fdf4' : (successFiles > 0 ? '#fffbeb' : '#fef2f2'),
+        boxBorder: !hasError ? '#86efac' : (successFiles > 0 ? '#fcd34d' : '#fca5a5'),
+        onConfirm: successFiles > 0 ? function() {{ window.location.reload(); }} : null
+      }});
+    }}
+
+    function uploadCsvFile(inputEl) {{
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      if (!files.length) return;
+      runBatchStatementIngest(files, 'HOMETAX');
     }}
     async function exportTaxPack(yearMonth) {{
       const ymInput = document.getElementById('audit-year-month');
@@ -4359,29 +4834,73 @@ def render_dashboard_html(
           `⚠️ 추출된 주문(${{data.parsed_orders_count || 0}}건)과 일치하는 금액·날짜의 카드 전표를 찾지 못했습니다.`;
       }}
     }}
-    function uploadEmlFile(inputEl) {{
-      if (!inputEl.files || !inputEl.files[0]) return;
-      const file = inputEl.files[0];
-      const reader = new FileReader();
-      reader.onload = async function(ev) {{
-        const dataUrl = String(ev.target.result || '');
-        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        const res = await fetch('/api/v1/scraper/email-webhook', {{
-          method: 'POST',
-          headers: API_HEADERS,
-          body: JSON.stringify({{ content_b64: b64 }})
-        }});
-        const data = await res.json();
-        const st = document.getElementById('email-sync-status');
-        if (st) {{
-          st.style.color = data.matched_count > 0 ? '#15803d' : '#b91c1c';
-          st.textContent =
-            `✅ 파일(${{file.name}}) 주문 ${{data.parsed_orders_count || 0}}건 추출 · ` +
-            `전표 ${{data.matched_count || 0}}건 매칭 완료!`;
+    async function uploadEmlFile(inputEl) {{
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      if (!files.length || uploadModalState === 'loading') return;
+      const total = files.length;
+      openUploadLoadingModal('이메일 주문 파일 업로드 실행 중 (로딩 중...)', total);
+      let successFiles = 0;
+      let failedFiles = 0;
+      let totalParsedOrders = 0;
+      let totalMatchedCount = 0;
+
+      for (let i = 0; i < total; i++) {{
+        const file = files[i];
+        updateUploadLoadingProgress(i + 1, total, file.name, false);
+        try {{
+          const b64 = await readFileAsBase64(file);
+          const res = await fetch('/api/v1/scraper/email-webhook', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{ content_b64: b64 }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          successFiles += 1;
+          const pCnt = Number(data.parsed_orders_count || 0);
+          const mCnt = Number(data.matched_count || 0);
+          totalParsedOrders += pCnt;
+          totalMatchedCount += mCnt;
+          appendUploadFileLog(
+            '✔ <strong>' + escapeUploadHtml(file.name) + '</strong> — 주문 '
+            + pCnt + '건 추출 · 전표 ' + mCnt + '건 매칭'
+          );
+        }} catch (err) {{
+          failedFiles += 1;
+          appendUploadFileLog(
+            '<span style="color:#b91c1c;">✖ <strong>' + escapeUploadHtml(file.name)
+            + '</strong> — 실패 (' + escapeUploadHtml(err.message || String(err)) + ')</span>'
+          );
         }}
-        window.location.reload();
-      }};
-      reader.readAsDataURL(file);
+        updateUploadLoadingProgress(i + 1, total, file.name, true);
+      }}
+
+      const st = document.getElementById('email-sync-status');
+      if (st && successFiles > 0) {{
+        st.style.color = totalMatchedCount > 0 ? '#15803d' : '#b91c1c';
+        st.textContent =
+          '✅ 파일 ' + successFiles + '개 주문 ' + totalParsedOrders
+          + '건 추출 · 전표 ' + totalMatchedCount + '건 매칭 완료!';
+      }}
+      const allOk = (failedFiles === 0 && successFiles > 0);
+      showUploadCompletionModal({{
+        icon: allOk ? '✅' : (successFiles > 0 ? '⚠️' : '❌'),
+        title: allOk ? '업로드 실행 완료' : (successFiles > 0 ? '업로드 완료 (일부 파일 오류)' : '업로드 실패'),
+        subtitle: allOk
+          ? ('선택한 ' + total + '개 이메일 파일 처리가 완료되었습니다.')
+          : ('총 ' + total + '개 파일 중 ' + failedFiles + '개 실패했습니다.'),
+        summaryHtml:
+          '처리 파일: 총 <strong>' + total + '개</strong> '
+          + '(성공 ' + successFiles + '개 / 실패 ' + failedFiles + '개)<br/>'
+          + '추출 주문: <strong>' + totalParsedOrders + '건</strong> · '
+          + '전표 매칭: <strong>' + totalMatchedCount + '건</strong>',
+        boxBg: allOk ? '#f0fdf4' : (successFiles > 0 ? '#fffbeb' : '#fef2f2'),
+        boxBorder: allOk ? '#86efac' : (successFiles > 0 ? '#fcd34d' : '#fca5a5'),
+        onConfirm: successFiles > 0 ? function() {{ window.location.reload(); }} : null
+      }});
     }}
     function isCtrlFSearchOpen() {{
       const bar = document.getElementById('ctrlf-search-bar');
@@ -4874,6 +5393,36 @@ def render_dashboard_html(
       ctrlFAnchorStale = true;
     }}, {{ capture: true, passive: true }});
 
+    document.addEventListener('click', function(ev) {{
+      if (uploadModalState === 'loading') {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }}
+      if (uploadModalState === 'done') {{
+        const modalBd = document.getElementById('upload-status-modal-backdrop');
+        if (!modalBd || !modalBd.contains(ev.target)) {{
+          ev.preventDefault();
+          ev.stopPropagation();
+        }}
+      }}
+    }}, true);
+
+    document.addEventListener('keydown', function(ev) {{
+      if (uploadModalState === 'loading') {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }}
+      if (uploadModalState === 'done') {{
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (ev.key === 'Enter' || ev.key === 'Escape' || ev.key === ' ') {{
+          confirmUploadStatusModal();
+        }}
+      }}
+    }}, true);
+
     document.addEventListener('keydown', function(ev) {{
       const isFindKey = (ev.ctrlKey || ev.metaKey)
         && !ev.altKey
@@ -5254,25 +5803,12 @@ def render_dashboard_html(
     }}
 
     function uploadCorpStatementFile(inputEl) {{
-      if (!inputEl.files || !inputEl.files[0]) return;
-      const file = inputEl.files[0];
-      const portal = document.getElementById('corp-upload-portal').value || 'HOMETAX';
-      const reader = new FileReader();
-      reader.onload = async function(ev) {{
-        const dataUrl = String(ev.target.result || '');
-        const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
-        await fetch('/api/v1/scraper/ingest', {{
-          method: 'POST',
-          headers: API_HEADERS,
-          body: JSON.stringify({{
-            portal: portal,
-            content_b64: b64,
-            auto_generate_slips: true
-          }})
-        }});
-        window.location.href = '/dashboard?year_month=ALL';
-      }};
-      reader.readAsDataURL(file);
+      const files = Array.from(inputEl.files || []);
+      inputEl.value = '';
+      if (!files.length) return;
+      const portalEl = document.getElementById('corp-upload-portal');
+      const portal = (portalEl && portalEl.value) ? portalEl.value : 'HOMETAX';
+      runBatchStatementIngest(files, portal);
     }}
 
     function openGraphAuditModal() {{

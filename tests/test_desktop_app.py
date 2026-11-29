@@ -867,6 +867,236 @@ def test_wheel_site_packages_path_resolution_falls_back_to_workdir(tmp_path: Pat
     assert resolved == app_workdir.resolve()
 
 
+def test_dashboard_multi_file_upload_inputs_and_modal_markup() -> None:
+    """Verify multi-file input attributes and blocking upload progress/completion modal markup."""
+    import re
+
+    client = TestClient(app)
+    resp = client.get("/dashboard?year_month=ALL")
+    assert resp.status_code == 200
+    html_text = resp.text
+
+    for input_id in (
+        "csv-file-input",
+        "corp-stmt-upload-input",
+        "receipt-file-input",
+        "eml-file-input",
+    ):
+        pattern = rf'<input[^>]*id="{input_id}"[^>]*\bmultiple\b[^>]*>'
+        assert re.search(pattern, html_text), f"Expected 'multiple' attribute on #{input_id}"
+
+    for required_token in (
+        'id="upload-status-modal-backdrop"',
+        'id="upload-status-spinner"',
+        'id="upload-status-title"',
+        'id="upload-progress-bar"',
+        'id="upload-summary-box"',
+        'id="upload-file-log"',
+        'id="upload-status-confirm-btn"',
+        "body.upload-modal-lock > *:not(#upload-status-modal-backdrop)",
+        "function runBatchStatementIngest(",
+        "function openUploadLoadingModal(",
+        "function showUploadCompletionModal(",
+        "function confirmUploadStatusModal(",
+    ):
+        assert required_token in html_text, f"Missing expected upload modal token: {required_token}"
+
+
+def test_browser_multi_file_batch_upload_blocks_clicks_and_shows_completion_popup(
+    tmp_path: Path, db_conn
+) -> None:
+    """Verify real Chromium multi-file batch upload, click/key blocking during load, and completion popup."""
+    import subprocess
+    import time
+
+    import httpx
+
+    from sololedger.scraper_service import _CdpWebSocket, _find_local_chromium_executable
+
+    browser_exe = _find_local_chromium_executable()
+    if not browser_exe:
+        return
+
+    server_port = find_free_port("127.0.0.1")
+    cdp_port = find_free_port("127.0.0.1")
+    profile_dir = tmp_path / "cdp_batch_upload_profile"
+    profile_dir.mkdir(parents=True, exist_ok=True)
+
+    controller = EmbeddedServerController(bind_host="127.0.0.1", port=server_port)
+    proc = None
+    ws = None
+    try:
+        base_url = controller.start(timeout=10.0)
+        dash_url = build_desktop_start_url(base_url, "/dashboard?year_month=ALL")
+
+        proc = subprocess.Popen(
+            [
+                browser_exe,
+                "--headless=new",
+                f"--remote-debugging-port={cdp_port}",
+                "--remote-allow-origins=*",
+                f"--user-data-dir={profile_dir}",
+                "--window-size=1360,820",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-gpu",
+                dash_url,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        ws_url = ""
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                resp = httpx.get(f"http://127.0.0.1:{cdp_port}/json", timeout=1.0, trust_env=False)
+                if resp.status_code == 200:
+                    for tgt in resp.json():
+                        if tgt.get("type") == "page" and tgt.get("webSocketDebuggerUrl"):
+                            ws_url = tgt["webSocketDebuggerUrl"]
+                            break
+                if ws_url:
+                    break
+            except Exception:
+                pass
+            time.sleep(0.15)
+        assert ws_url, "Failed to attach CDP WebSocket to headless Chromium"
+
+        ws = _CdpWebSocket(ws_url, timeout=15.0)
+        ws.call("Page.enable", msg_id=1)
+        ws.call("Runtime.enable", msg_id=2)
+
+        ready = False
+        for msg_seq in range(10, 40):
+            ev = ws.call(
+                "Runtime.evaluate",
+                {
+                    "expression": "typeof runBatchStatementIngest === 'function'",
+                    "returnByValue": True,
+                },
+                msg_id=msg_seq,
+            )
+            if ev.get("result", {}).get("result", {}).get("value") is True:
+                ready = True
+                break
+            time.sleep(0.15)
+        assert ready, "Dashboard JS did not finish loading"
+
+        # Gate fetch so we can inspect the in-flight loading state and verify clicks/keys are blocked
+        js_start_gated_batch = """
+        (() => {
+          const origFetch = window.fetch.bind(window);
+          window.__releaseUploadGate = null;
+          const gatePromise = new Promise((resolve) => { window.__releaseUploadGate = resolve; });
+          window.fetch = async function(url, opts) {
+            if (String(url).includes('/api/v1/scraper/ingest')) {
+              await gatePromise;
+            }
+            return origFetch(url, opts);
+          };
+          const csv1 = '거래일시,카드번호,승인번호,가맹점명,사업자등록번호,공급가액,부가세,합계금액\\n'
+            + '2026-10-15 11:20:00,우리9111,AP101501,우리문구센터,1208800767,10000,1000,11000\\n';
+          const csv2 = '거래일시,카드번호,승인번호,가맹점명,사업자등록번호,공급가액,부가세,합계금액\\n'
+            + '2026-11-20 14:10:00,우리9111,AP112002,우리오피스마트,2148612345,20000,2000,22000\\n';
+          const f1 = new File([csv1], 'report_우리카드_2026_10.csv', { type: 'text/csv' });
+          const f2 = new File([csv2], 'report_우리카드_2026_11_28.csv', { type: 'text/csv' });
+          window.__batchPromise = runBatchStatementIngest([f1, f2], 'HOMETAX');
+
+          // Attempt to click another toolbar button & press Escape while loading
+          const corpBtn = Array.from(document.querySelectorAll('button')).find(
+            (b) => b.textContent.includes('법인카드 등록·설정')
+          );
+          if (corpBtn) corpBtn.click();
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+          const bd = document.getElementById('upload-status-modal-backdrop');
+          const corpBd = document.getElementById('corp-card-modal-backdrop');
+          const headerEl = document.querySelector('header');
+          return {
+            modalOpen: bd.classList.contains('open'),
+            modalBusy: bd.classList.contains('busy'),
+            bodyBusy: document.body.classList.contains('upload-busy'),
+            bodyLocked: document.body.classList.contains('upload-modal-lock'),
+            headerPointerEvents: window.getComputedStyle(headerEl).pointerEvents,
+            corpModalOpenedDuringLoad: corpBd.classList.contains('open'),
+            loadingTitle: document.getElementById('upload-status-title').textContent.trim(),
+            confirmVisibleDuringLoad:
+              window.getComputedStyle(document.getElementById('upload-status-footer')).display !== 'none'
+          };
+        })()
+        """
+        loading_eval = ws.call(
+            "Runtime.evaluate",
+            {"expression": js_start_gated_batch, "returnByValue": True},
+            msg_id=50,
+        )
+        lres = loading_eval["result"]["result"]["value"]
+        assert lres["modalOpen"] is True
+        assert lres["modalBusy"] is True
+        assert lres["bodyBusy"] is True
+        assert lres["bodyLocked"] is True
+        assert lres["headerPointerEvents"] == "none"
+        assert lres["corpModalOpenedDuringLoad"] is False
+        assert "로딩 중" in lres["loadingTitle"]
+        assert lres["confirmVisibleDuringLoad"] is False
+
+        # Release the gate and await completion popup
+        js_finish_batch = """
+        (async () => {
+          window.__releaseUploadGate();
+          await window.__batchPromise;
+          // Override confirm navigation callback check without losing page context immediately
+          const bd = document.getElementById('upload-status-modal-backdrop');
+          return {
+            state: uploadModalState,
+            modalStillOpen: bd.classList.contains('open'),
+            doneTitle: document.getElementById('upload-status-title').textContent.trim(),
+            summaryText: document.getElementById('upload-summary-box').textContent.trim(),
+            logText: document.getElementById('upload-file-log').textContent.trim(),
+            confirmVisible:
+              window.getComputedStyle(document.getElementById('upload-status-footer')).display === 'flex'
+          };
+        })()
+        """
+        done_eval = ws.call(
+            "Runtime.evaluate",
+            {"expression": js_finish_batch, "awaitPromise": True, "returnByValue": True},
+            msg_id=60,
+        )
+        dres = done_eval["result"]["result"]["value"]
+        assert dres["state"] == "done"
+        assert dres["modalStillOpen"] is True
+        assert dres["doneTitle"] == "업로드 실행 완료"
+        assert "총 2개" in dres["summaryText"]
+        assert "성공 2개" in dres["summaryText"]
+        assert "2건" in dres["summaryText"]
+        assert "report_우리카드_2026_10.csv" in dres["logText"]
+        assert "report_우리카드_2026_11_28.csv" in dres["logText"]
+        assert dres["confirmVisible"] is True
+
+        # Click confirm button and verify both transactions were persisted and dashboard reloads
+        ws.call(
+            "Runtime.evaluate",
+            {"expression": "document.getElementById('upload-status-confirm-btn').click(); true;"},
+            msg_id=70,
+        )
+        rows = db_conn.execute(
+            "SELECT raw_merchant_name FROM card_transactions WHERE card_last4 LIKE '%9111%' ORDER BY transacted_at"
+        ).fetchall()
+        assert [r["raw_merchant_name"] for r in rows] == ["우리문구센터", "우리오피스마트"]
+    finally:
+        if ws is not None:
+            ws.close()
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3.0)
+            except Exception:
+                proc.kill()
+        controller.stop(timeout=5.0)
+
+
 
 
 
