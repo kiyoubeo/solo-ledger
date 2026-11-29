@@ -49,8 +49,15 @@
   *(Category 값 예시: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`)*
 - 작업 종료 시점에 `git status --porcelain`은 비어 있어야 하며(Working Tree Clean), 로컬 `main` 브랜치와 `origin/main`이 완전히 동기화되어 있어야 합니다.
 
-### 수칙 4: 배포프로그램 최신화, 프로세스 동기화 및 운영 원장 보호 (`build_desktop.ps1` / `deploy-status`)
-- **데스크톱 배포본(`dist/SoloLedger.exe`) 즉시 재빌드 의무**: `dist/`는 `.gitignore` 대상이므로 소스 커밋만으로는 실행 파일이 갱신되지 않습니다. 번들 대상 파일(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`)을 수정한 경우 반드시 작업 종료 전 아래 명령으로 재빌드·헤드리스 스모크 검증(`--check-only`) 및 바로가기(`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`) 동기화를 완료해야 합니다:
+### 수칙 4: 배포프로그램 자동 버전업·최신화, 프로세스 동기화 및 운영 원장 보호 (`bump-version` / `build_desktop.ps1` / `deploy-status`)
+- **프로그램 자동 버전업 및 매니페스트 동기화 (`SemVer Auto-Bump`)**:
+  - 런타임 대상 파일(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`, `Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml`, `pyproject.toml`, `android/`)을 수정한 경우, 작업 사이클(`HEAD` 기준)당 버전 번호를 자동 증가시킵니다(`build_desktop.ps1` 및 `harness.ps1 commit-push`가 미증가 상태를 감지해 패치 버전 `X.Y.Z` → `X.Y.(Z+1)` 자동 반영).
+  - 버전 변경 시 `src/sololedger/__init__.py`(`__version__`), `pyproject.toml`, `deploy/cloudrun.yaml` 이미지 태그(`:vX.Y.Z`), 데스크톱 창 제목(`SoloLedger vX.Y.Z`) 및 `android/` 수정 시 `android/app/build.gradle.kts`(`versionCode` +1, `versionName`)가 단일 버전으로 일괄 동기화되어야 합니다.
+  - 마이너/메이저 기능 업그레이드가 필요한 경우 빌드 전에 아래 명령으로 명시적 버전업을 먼저 수행합니다(문서·테스트 전용 변경 시에는 불필요한 재빌드 방지를 위해 버전을 유지):
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 bump-version -Bump minor
+    ```
+- **데스크톱 배포본(`dist/SoloLedger.exe`) 즉시 재빌드 의무**: `dist/`는 `.gitignore` 대상이므로 소스 커밋만으로는 실행 파일이 갱신되지 않습니다. 번들 대상 파일(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`)을 수정한 경우 반드시 작업 종료 전 아래 명령으로 자동 버전업·재빌드·헤드리스 스모크 검증(`--check-only` 버전 일치 확인) 및 바로가기(`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`) 동기화를 완료해야 합니다:
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
   ```

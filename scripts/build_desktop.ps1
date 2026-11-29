@@ -51,27 +51,6 @@ Write-Host "==========================================================" -Foregro
 Write-Host " [SoloLedger Desktop] Building Standalone Windows App ($Mode)" -ForegroundColor Cyan
 Write-Host "==========================================================" -ForegroundColor Cyan
 
-$runningProcs = @(Get-Process -Name "SoloLedger" -ErrorAction SilentlyContinue)
-$wasAppRunning = ($runningProcs.Count -gt 0)
-if ($wasAppRunning) {
-    Write-Host "[Pre-Build] Stopping running SoloLedger.exe process(es) to release binary lock..." -ForegroundColor Yellow
-    $runningProcs | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
-}
-
-$PidFile = Join-Path $RepoRoot "logs\server.pid"
-$ServerServiceScript = Join-Path $RepoRoot "scripts\server_service.ps1"
-$wasBgServerRunning = $false
-if (Test-Path $PidFile) {
-    $bgPid = (Get-Content $PidFile -Raw -ErrorAction SilentlyContinue).Trim()
-    if ($bgPid -and (Get-Process -Id $bgPid -ErrorAction SilentlyContinue)) {
-        $wasBgServerRunning = $true
-        Write-Host "[Pre-Build] Stopping background uvicorn server (PID=$bgPid) for clean sync..." -ForegroundColor Yellow
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $ServerServiceScript stop-background | Out-Null
-        Start-Sleep -Seconds 1
-    }
-}
-
 if (Test-Path $DistDir) {
     $strayItems = @(Get-ChildItem -Path $DistDir -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object {
         $_.Name -match '\.(db|db-wal|db-shm|db-journal)$' -or $_.Name -like '.env*'
@@ -81,6 +60,12 @@ if (Test-Path $DistDir) {
         Remove-Item -LiteralPath $stray.FullName -Force -ErrorAction SilentlyContinue
     }
 }
+
+$StagingDistDir = Join-Path $BuildDir "dist_staging"
+if (Test-Path $StagingDistDir) {
+    Remove-Item -LiteralPath $StagingDistDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+New-Item -ItemType Directory -Force -Path $StagingDistDir | Out-Null
 
 $modeFlag = if ($Mode -eq "onefile") { "--onefile" } else { "--onedir" }
 
@@ -98,7 +83,7 @@ $pyiArgs = @(
     "--paths", (Join-Path $RepoRoot "src"),
     "--specpath", $BuildDir,
     "--workpath", (Join-Path $BuildDir "pyinstaller"),
-    "--distpath", $DistDir,
+    "--distpath", $StagingDistDir,
     "--add-data", "${SchemaFile};sql",
     "--add-data", "${BqGraphFile};sql",
     "--add-data", "${ManualFile};docs",
@@ -113,27 +98,24 @@ if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed with exit code $LASTEXITCODE."
 }
 
-$ExePath = if ($Mode -eq "onefile") {
-    Join-Path $DistDir "SoloLedger.exe"
+$StagingExePath = if ($Mode -eq "onefile") {
+    Join-Path $StagingDistDir "SoloLedger.exe"
 } else {
-    Join-Path $DistDir "SoloLedger\SoloLedger.exe"
+    Join-Path $StagingDistDir "SoloLedger\SoloLedger.exe"
 }
 
-if (-not (Test-Path $ExePath)) {
-    throw "Expected executable not found at $ExePath"
+if (-not (Test-Path $StagingExePath)) {
+    throw "Expected staged executable not found at $StagingExePath"
 }
-
-$sizeMb = [Math]::Round((Get-Item $ExePath).Length / 1MB, 2)
-Write-Host "`n[Build Complete] $ExePath (${sizeMb} MB)" -ForegroundColor Green
 
 if (-not $SkipVerify) {
-    Write-Host "[Verify] Running headless self-check on compiled SoloLedger.exe..." -ForegroundColor Yellow
+    Write-Host "[Verify] Running headless self-check on staged SoloLedger.exe..." -ForegroundColor Yellow
     $SmokeJson = Join-Path $BuildDir "desktop_smoke_check.json"
     if (Test-Path $SmokeJson) {
         Remove-Item $SmokeJson -Force
     }
     $proc = Start-Process `
-        -FilePath $ExePath `
+        -FilePath $StagingExePath `
         -ArgumentList "--check-only --port 18765 --check-output `"$SmokeJson`"" `
         -WorkingDirectory $RepoRoot `
         -PassThru `
@@ -148,6 +130,71 @@ if (-not $SkipVerify) {
     }
     Write-Host "  -> PASSED (Version=v$($smokeData.version), Health=$($smokeData.health_status), Dashboard=$($smokeData.dashboard_status))" -ForegroundColor Green
 }
+
+# Atomic Swap into dist/: stop active process tree only during the <1s binary swap
+$runningProcs = @(Get-Process -Name "SoloLedger" -ErrorAction SilentlyContinue)
+$wasAppRunning = ($runningProcs.Count -gt 0)
+if ($wasAppRunning) {
+    Write-Host "[Swap] Stopping running SoloLedger.exe process tree for binary swap..." -ForegroundColor Yellow
+    $prevErr = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & taskkill /F /T /IM SoloLedger.exe >$null 2>&1
+    $ErrorActionPreference = $prevErr
+    Start-Sleep -Milliseconds 800
+}
+
+$PidFile = Join-Path $RepoRoot "logs\server.pid"
+$ServerServiceScript = Join-Path $RepoRoot "scripts\server_service.ps1"
+$wasBgServerRunning = $false
+if (Test-Path $PidFile) {
+    $bgPid = (Get-Content $PidFile -Raw -ErrorAction SilentlyContinue).Trim()
+    if ($bgPid -and (Get-Process -Id $bgPid -ErrorAction SilentlyContinue)) {
+        $wasBgServerRunning = $true
+        Write-Host "[Swap] Stopping background uvicorn server (PID=$bgPid) for clean sync..." -ForegroundColor Yellow
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $ServerServiceScript stop-background | Out-Null
+        Start-Sleep -Milliseconds 500
+    }
+}
+
+if (-not (Test-Path $DistDir)) {
+    New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
+}
+
+$ExePath = if ($Mode -eq "onefile") {
+    Join-Path $DistDir "SoloLedger.exe"
+} else {
+    Join-Path $DistDir "SoloLedger\SoloLedger.exe"
+}
+
+$swapped = $false
+for ($attempt = 1; $attempt -le 10; $attempt++) {
+    try {
+        if ($Mode -eq "onefile") {
+            Copy-Item -LiteralPath $StagingExePath -Destination $ExePath -Force -ErrorAction Stop
+        } else {
+            $destOneDir = Join-Path $DistDir "SoloLedger"
+            if (Test-Path $destOneDir) {
+                Remove-Item -LiteralPath $destOneDir -Recurse -Force -ErrorAction Stop
+            }
+            Copy-Item -LiteralPath (Join-Path $StagingDistDir "SoloLedger") -Destination $destOneDir -Recurse -Force -ErrorAction Stop
+        }
+        $swapped = $true
+        break
+    } catch {
+        $prevErr = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        & taskkill /F /T /IM SoloLedger.exe >$null 2>&1
+        $ErrorActionPreference = $prevErr
+        Start-Sleep -Milliseconds 700
+    }
+}
+if (-not $swapped) {
+    throw "Failed to replace $ExePath after 10 attempts (file lock held)."
+}
+Remove-Item -LiteralPath $StagingDistDir -Recurse -Force -ErrorAction SilentlyContinue
+
+$sizeMb = [Math]::Round((Get-Item $ExePath).Length / 1MB, 2)
+Write-Host "`n[Build Complete] $ExePath (${sizeMb} MB)" -ForegroundColor Green
 
 function New-AppShortcut([string]$ShortcutPath, [string]$TargetExe, [string]$WorkDir, [string]$Icon) {
     $shell = New-Object -ComObject WScript.Shell

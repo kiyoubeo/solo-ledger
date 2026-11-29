@@ -11,7 +11,7 @@
 1. **하네스 검증 필수**: 모든 코드/문서 수정 후 `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 verify`를 통해 구문 검사(`compileall`), 정적 분석(`ruff`), DB 스키마 무결성, 자동화 테스트(`pytest`) 통과 여부를 확인한다.
 2. **모든 개발 변경사항 로그 기록**: 변경사항 발생 시 반드시 아래 `[변경 이력]`과 `CHANGELOG.md`, `logs/dev_changes.jsonl`에 기록을 남긴다.
 3. **항상 편집 이후 커밋·푸시**: 편집 및 검증이 끝나면 `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 commit-push -Message "변경 내용" -Category "feat"`를 실행하여 변경 로그 기록 + 커밋 + `origin/main` 푸시를 완료한다.
-4. **배포프로그램 최신화 및 운영 원장 보호**: 런타임 소스(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`) 수정 시 반드시 `powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1`로 `dist/SoloLedger.exe` 재빌드·자가진단(`--check-only`) 및 바로가기 갱신을 수행하고(`android/` 수정 시 `dist/SoloLedger-mobile.apk` 동기화, 백그라운드 서버 기동 중일 때 재시작), 루트 운영 데이터(`sololedger_prod.db`, `archive/`, `.env`, `company/`) 오염·초기화 및 `dist/` 내 `.db`/`.env` 방치를 엄격히 금지한다(`scripts/harness.ps1 deploy-status`로 점검).
+4. **배포프로그램 자동 버전업·최신화 및 운영 원장 보호**: 런타임 소스(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`, `Dockerfile`, `deploy/cloudrun.yaml`, `android/`) 수정 시 `scripts/build_desktop.ps1` 및 `scripts/harness.ps1 commit-push`(`bump-version`)를 통해 패치 버전(`X.Y.Z`)이 자동 증가·동기화(`__init__.py`, `pyproject.toml`, `deploy/cloudrun.yaml`, Android Gradle)되며, 반드시 `dist/SoloLedger.exe` 재빌드·자가진단(`--check-only` 버전 일치 검증) 및 `android/` 수정 시 `dist/SoloLedger-mobile.apk` 동기화를 수행한다. 루트 운영 데이터(`sololedger_prod.db`, `archive/`, `.env`, `company/`) 오염·초기화 및 `dist/` 내 `.db`/`.env` 방치를 엄격히 금지한다(`scripts/harness.ps1 deploy-status`로 점검).
 
 ## 변경 이력 (Change Log)
 
@@ -102,3 +102,4 @@
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, scripts/deploy_cloudrun.ps1 | [fix] Cloud Build 기본 컴퓨트 서비스 계정 빌더·로그·스토리지 IAM 권한 자동 부여 보강 |
 | 2026-11-29 | Dockerfile, deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl (+3 files) | [fix] 컨테이너 site-packages 설치 환경의 정적 리소스(sql/docs) 경로 해석 보강 및 SOLOLEDGER_HOME 지정 |
 | 2026-11-29 | .agents/scripts/stop_guard.ps1, logs/last_verification.json, logs/verification_history.jsonl, scripts/build_desktop.ps1 (+3 files) | [chore] Cloud Run 조직 정책(Domain Restricted Sharing) 환경의 OIDC Invoker 인증 및 스케줄러 토큰 연동 보강 |
+| 2026-11-29 | .agents/rules/deployment-policy.md, .agents/rules/harness-policy.md, .agents/skills/sololedger-harness/SKILL.md, AGENTS.md (+12 files) | [feat] 배포프로그램 자동 버전업(SemVer Auto-Bump) 에이전트 규칙·검증기·무중단 스테이징 빌드 연동 및 v1.5.1 반영 |

@@ -89,3 +89,4 @@
 | 2026-11-29 | `fix` | `logs/last_verification.json, logs/verification_history.jsonl, scripts/deploy_cloudrun.ps1` | Cloud Build 기본 컴퓨트 서비스 계정 빌더·로그·스토리지 IAM 권한 자동 부여 보강 | `PASSED` |
 | 2026-11-29 | `fix` | `Dockerfile, deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl (+3 files)` | 컨테이너 site-packages 설치 환경의 정적 리소스(sql/docs) 경로 해석 보강 및 SOLOLEDGER_HOME 지정 | `PASSED` |
 | 2026-11-29 | `chore` | `.agents/scripts/stop_guard.ps1, logs/last_verification.json, logs/verification_history.jsonl, scripts/build_desktop.ps1 (+3 files)` | Cloud Run 조직 정책(Domain Restricted Sharing) 환경의 OIDC Invoker 인증 및 스케줄러 토큰 연동 보강 | `PASSED` |
+| 2026-11-29 | `feat` | `.agents/rules/deployment-policy.md, .agents/rules/harness-policy.md, .agents/skills/sololedger-harness/SKILL.md, AGENTS.md (+12 files)` | 배포프로그램 자동 버전업(SemVer Auto-Bump) 에이전트 규칙·검증기·무중단 스테이징 빌드 연동 및 v1.5.1 반영 | `PASSED` |

@@ -1,6 +1,14 @@
 """Unit tests for Development Plan & Architecture Spec Traceability Verifier."""
 
-from sololedger.plan_verifier import parse_development_plan, verify_plan_traceability
+import pytest
+
+from sololedger.plan_verifier import (
+    bump_project_version,
+    parse_development_plan,
+    parse_semver,
+    read_repo_version_manifests,
+    verify_plan_traceability,
+)
 
 
 def test_parse_development_plan_structure():
@@ -50,3 +58,47 @@ def test_verify_plan_detects_missing_deliverable(tmp_path):
     report = verify_plan_traceability(plan_path=fake_plan_file)
     assert report["passed"] is False
     assert any("missing_module_xyz.py" in err for err in report["errors"])
+
+
+def test_semver_bump_and_manifest_sync_in_isolated_repo(tmp_path):
+    assert parse_semver("1.5.0") == (1, 5, 0)
+    assert parse_semver("v1.5.12") == (1, 5, 12)
+    with pytest.raises(ValueError):
+        parse_semver("1.5")
+
+    init_py = tmp_path / "src" / "sololedger" / "__init__.py"
+    init_py.parent.mkdir(parents=True)
+    init_py.write_text('__version__ = "1.5.0"\n', encoding="utf-8")
+
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nname = "sololedger"\nversion = "1.5.0"\n', encoding="utf-8")
+
+    cloudrun = tmp_path / "deploy" / "cloudrun.yaml"
+    cloudrun.parent.mkdir(parents=True)
+    cloudrun.write_text(
+        "image: asia-northeast3-docker.pkg.dev/PID/sololedger/sololedger-api:v1.5.0\n",
+        encoding="utf-8",
+    )
+
+    gradle = tmp_path / "android" / "app" / "build.gradle.kts"
+    gradle.parent.mkdir(parents=True)
+    gradle.write_text('  versionCode = 1\n  versionName = "1.1.0"\n', encoding="utf-8")
+
+    res_patch = bump_project_version(bump="patch", repo_root=tmp_path, include_android=True)
+    assert res_patch["previous_version"] == "1.5.0"
+    assert res_patch["new_version"] == "1.5.1"
+    assert res_patch["android_version_code"] == 2
+
+    manifests = read_repo_version_manifests(tmp_path)
+    assert manifests["init_version"] == "1.5.1"
+    assert manifests["pyproject_version"] == "1.5.1"
+    assert manifests["cloudrun_version"] == "1.5.1"
+    assert manifests["android_version_code"] == 2
+    assert manifests["android_version_name"] == "1.5.1"
+
+    res_minor = bump_project_version(bump="minor", repo_root=tmp_path)
+    assert res_minor["new_version"] == "1.6.0"
+
+    res_major = bump_project_version(bump="major", repo_root=tmp_path)
+    assert res_major["new_version"] == "2.0.0"
+

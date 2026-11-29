@@ -411,13 +411,112 @@ function Add-DevelopmentLogEntry {
     Write-Host "[SoloLedger Harness] Recorded development log: [$LogCategory] $LogSummary" -ForegroundColor Green
 }
 
+function Get-CurrentCodeVersion {
+    $initFile = Join-Path $RepoRoot "src\sololedger\__init__.py"
+    if (Test-Path $initFile) {
+        $raw = Get-Content -Raw -Encoding UTF8 $initFile
+        if ($raw -match '(?m)^__version__\s*=\s*["'']([^"'']+)["'']') {
+            return $Matches[1].Trim()
+        }
+    }
+    return "0.0.0"
+}
+
+function Get-HeadCodeVersion {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $raw = (git show HEAD:src/sololedger/__init__.py 2>$null | Out-String)
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    if ($code -eq 0 -and ($raw -match '(?m)^__version__\s*=\s*["'']([^"'']+)["'']')) {
+        return $Matches[1].Trim()
+    }
+    return $null
+}
+
+function Get-RuntimeChangeFlags {
+    $changed = Get-ChangedFilesList
+    $hasRuntime = $false
+    $hasAndroid = $false
+    foreach ($f in $changed) {
+        $norm = ($f -replace '\\', '/').Trim('"')
+        if ($norm -match '^(src/sololedger/|scripts/desktop_entry\.py$|sql/|docs/USER_MANUAL\.html$|assets/sololedger\.ico$|Dockerfile$|docker-compose\.yml$|deploy/cloudrun\.yaml$|pyproject\.toml$)') {
+            $hasRuntime = $true
+        }
+        if ($norm -match '^android/(app/src/|app/build\.gradle\.kts$|build\.gradle\.kts$|gradle/libs\.versions\.toml$)') {
+            $hasAndroid = $true
+        }
+    }
+    return [ordered]@{
+        has_runtime = $hasRuntime
+        has_android = $hasAndroid
+    }
+}
+
+function Invoke-BumpVersion([string]$BumpLevel = "patch", [bool]$Android = $false, [bool]$AsJson = $false) {
+    $pyBool = if ($Android) { "True" } else { "False" }
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $pyCode = "import json; from sololedger.plan_verifier import bump_project_version; print(json.dumps(bump_project_version(bump='$BumpLevel', include_android=$pyBool), ensure_ascii=False))"
+    $out = (uv run python -c $pyCode 2>&1 | Out-String).Trim()
+    $exitCode = $LASTEXITCODE
+    $ErrorActionPreference = $prev
+    if ($exitCode -ne 0) {
+        throw "Failed to bump project version ($BumpLevel):`n$out"
+    }
+    $res = $out | ConvertFrom-Json
+    if ($AsJson) {
+        Write-Output ($res | ConvertTo-Json -Depth 4)
+        return
+    }
+    Write-Host "[SoloLedger Version] Bumped v$($res.previous_version) -> v$($res.new_version) ($($res.bump)) [$($res.updated_files -join ', ')]" -ForegroundColor Green
+}
+
+function Invoke-AutoVersionBumpIfNeeded([string]$BumpMode = "auto", [bool]$ForceAndroid = $false, [bool]$AsJson = $false) {
+    if ($BumpMode -eq "none") {
+        return
+    }
+    $currVer = Get-CurrentCodeVersion
+    $headVer = Get-HeadCodeVersion
+    $alreadyBumped = ($headVer -and ([version]$currVer -gt [version]$headVer))
+
+    if ($BumpMode -eq "auto") {
+        if ($alreadyBumped) {
+            if ($AsJson) {
+                Write-Output (@{ bumped = $false; reason = "already_bumped"; version = $currVer; head_version = $headVer } | ConvertTo-Json -Compress)
+            } else {
+                Write-Host "[Auto-Version] Version already incremented in working tree (v$headVer -> v$currVer)." -ForegroundColor Cyan
+            }
+            return
+        }
+        $flags = Get-RuntimeChangeFlags
+        if ($flags.has_runtime -or $flags.has_android) {
+            Invoke-BumpVersion -BumpLevel "patch" -Android ($ForceAndroid -or $flags.has_android) -AsJson $AsJson
+        } elseif ($AsJson) {
+            Write-Output (@{ bumped = $false; reason = "no_runtime_changes"; version = $currVer } | ConvertTo-Json -Compress)
+        }
+        return
+    }
+
+    Invoke-BumpVersion -BumpLevel $BumpMode -Android $ForceAndroid -AsJson $AsJson
+}
+
 function Get-DeploymentStatusReport {
     $DistDir = Join-Path $RepoRoot "dist"
     $ExePath = Join-Path $DistDir "SoloLedger.exe"
     $ApkPath = Join-Path $DistDir "SoloLedger-mobile.apk"
+    $SmokeFile = Join-Path $RepoRoot "build\desktop_smoke_check.json"
     $RootShortcut = Join-Path $RepoRoot "SoloLedger.lnk"
     $DesktopDir = [Environment]::GetFolderPath("Desktop")
     $DesktopShortcut = if ($DesktopDir) { Join-Path $DesktopDir "SoloLedger.lnk" } else { "" }
+    $codeVersion = Get-CurrentCodeVersion
+    $builtExeVersion = $null
+    if (Test-Path $SmokeFile) {
+        try {
+            $smokeObj = Get-Content -Raw -Encoding UTF8 $SmokeFile | ConvertFrom-Json
+            if ($smokeObj.version) { $builtExeVersion = [string]$smokeObj.version }
+        } catch {}
+    }
 
     $bundleCandidates = @()
     $srcDir = Join-Path $RepoRoot "src\sololedger"
@@ -443,6 +542,9 @@ function Get-DeploymentStatusReport {
         $staleDesktopFiles = @($bundleCandidates | Where-Object { $_.LastWriteTime -gt $exeItem.LastWriteTime } | ForEach-Object {
             $_.FullName.Substring($RepoRoot.Length + 1) -replace '\\', '/'
         })
+        if ($builtExeVersion -and ($builtExeVersion -ne $codeVersion)) {
+            $staleDesktopFiles += "version_mismatch(exe=v$builtExeVersion,code=v$codeVersion)"
+        }
         $exeStatus = if ($staleDesktopFiles.Count -eq 0) { "FRESH" } else { "STALE" }
     }
 
@@ -500,13 +602,16 @@ function Get-DeploymentStatusReport {
     }
 
     return [ordered]@{
+        version = $codeVersion
         desktop_exe = [ordered]@{
-            path        = "dist/SoloLedger.exe"
-            exists      = $exeExists
-            status      = $exeStatus
-            size_mb     = $exeSizeMb
-            last_write  = $exeLastWrite
-            stale_files = $staleDesktopFiles
+            path          = "dist/SoloLedger.exe"
+            exists        = $exeExists
+            status        = $exeStatus
+            code_version  = $codeVersion
+            built_version = $builtExeVersion
+            size_mb       = $exeSizeMb
+            last_write    = $exeLastWrite
+            stale_files   = $staleDesktopFiles
         }
         shortcuts = [ordered]@{
             workspace_lnk = (Test-Path $RootShortcut)
@@ -548,7 +653,9 @@ function Invoke-DeployStatus([bool]$AsJson = $false) {
     Write-Host "==========================================================" -ForegroundColor Cyan
 
     $exeColor = if ($rep.desktop_exe.status -eq "FRESH") { "Green" } else { "Yellow" }
-    Write-Host "Desktop App (dist/SoloLedger.exe) : $($rep.desktop_exe.status) ($($rep.desktop_exe.size_mb) MB, Built=$($rep.desktop_exe.last_write))" -ForegroundColor $exeColor
+    $verNote = if ($rep.desktop_exe.built_version) { "v$($rep.desktop_exe.built_version)" } else { "v$($rep.version)" }
+    Write-Host "Package Version                   : v$($rep.version)" -ForegroundColor Cyan
+    Write-Host "Desktop App (dist/SoloLedger.exe) : $($rep.desktop_exe.status) ($verNote, $($rep.desktop_exe.size_mb) MB, Built=$($rep.desktop_exe.last_write))" -ForegroundColor $exeColor
     if ($rep.desktop_exe.stale_files.Count -gt 0) {
         Write-Host "  -> Newer runtime files ($($rep.desktop_exe.stale_files.Count)): $($rep.desktop_exe.stale_files -join ', ')" -ForegroundColor Yellow
         Write-Host "  -> Action required: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1" -ForegroundColor Yellow
@@ -582,6 +689,9 @@ switch ($Action) {
     "deploy-status" {
         Invoke-DeployStatus -AsJson $Json
     }
+    "bump-version" {
+        Invoke-AutoVersionBumpIfNeeded -BumpMode $Bump -ForceAndroid $IncludeAndroid -AsJson $Json
+    }
     "verify" {
         Invoke-HarnessVerify
     }
@@ -592,6 +702,9 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Message)) {
             throw "Commit message (-Message) is required for commit-push."
         }
+        # Step 0: Auto-bump semantic version if runtime files changed and version was not bumped yet
+        Invoke-AutoVersionBumpIfNeeded -BumpMode $Bump -ForceAndroid $IncludeAndroid
+
         # Step 1: Run full 6-stage verification pipeline (includes plan_review & graph_engineering)
         Invoke-HarnessVerify
 

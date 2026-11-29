@@ -810,9 +810,11 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
         assert "SoloLedger-mobile.apk" in doc_text
         assert "sololedger_prod.db" in doc_text
         assert "deploy-status" in doc_text
+        assert "bump-version" in doc_text
 
     assert "SoloLedger Deploy Guard" in stop_guard
     assert "staleExeSources" in stop_guard
+    assert "exeVersionMismatch" in stop_guard
     assert "strayDistFiles" in stop_guard
 
     if sys.platform == "win32":
@@ -836,6 +838,7 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
             check=True,
         )
         payload = json.loads(completed.stdout)
+        assert "version" in payload
         assert payload["desktop_exe"]["path"] == "dist/SoloLedger.exe"
         assert payload["desktop_exe"]["status"] in ("FRESH", "STALE", "MISSING")
         assert payload["android_apk"]["path"] == "dist/SoloLedger-mobile.apk"
