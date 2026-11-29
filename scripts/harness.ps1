@@ -1,24 +1,28 @@
 <#
 .SYNOPSIS
-    SoloLedger Harness Engineering CLI (verify | review-plan | log | commit-push | status)
+    SoloLedger Harness Engineering CLI (verify | review-plan | graph | deploy-status | log | commit-push | status)
 .DESCRIPTION
     Unified development harness for SoloLedger:
-    - review-plan : Audits docs/DEVELOPMENT_PLAN.md against codebase modules, routes, tests, and version.
-    - verify      : Runs 5-stage pipeline (plan_review -> compileall -> ruff -> schema_integrity -> pytest).
-    - log         : Records a development change entry into CHANGELOG.md, CLAUDE.md, and logs/dev_changes.jsonl.
-    - commit-push : Runs verify -> records change logs -> git add/commit -> git push origin main.
-    - status      : Prints repository sync status, last verification result, and recent change logs.
+    - review-plan   : Audits docs/DEVELOPMENT_PLAN.md against codebase modules, routes, tests, and version.
+    - graph         : Audits multi-layer AST, runtime auto-wiring, SQLite FK, StateGraph, and BigQuery graph.
+    - deploy-status : Audits deployed binaries (dist/SoloLedger.exe, SoloLedger-mobile.apk), shortcuts, dist/ isolation, and processes.
+    - verify        : Runs 6-stage pipeline (plan_review -> compileall -> ruff -> schema_integrity -> graph_engineering -> pytest).
+    - log           : Records a development change entry into CHANGELOG.md, CLAUDE.md, and logs/dev_changes.jsonl.
+    - commit-push   : Runs verify -> records change logs -> git add/commit -> git push origin main.
+    - status        : Prints repository sync status, deployment status, last verification result, and recent change logs.
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("verify", "review-plan", "graph", "log", "commit-push", "status")]
+    [ValidateSet("verify", "review-plan", "graph", "deploy-status", "log", "commit-push", "status")]
     [string]$Action = "status",
 
     [Parameter(Position = 1)]
     [Alias("Summary")]
     [string]$Message = "",
 
-    [string]$Category = "feat"
+    [string]$Category = "feat",
+
+    [switch]$Json
 )
 
 $ErrorActionPreference = "Stop"
@@ -401,12 +405,176 @@ function Add-DevelopmentLogEntry {
     Write-Host "[SoloLedger Harness] Recorded development log: [$LogCategory] $LogSummary" -ForegroundColor Green
 }
 
+function Get-DeploymentStatusReport {
+    $DistDir = Join-Path $RepoRoot "dist"
+    $ExePath = Join-Path $DistDir "SoloLedger.exe"
+    $ApkPath = Join-Path $DistDir "SoloLedger-mobile.apk"
+    $RootShortcut = Join-Path $RepoRoot "SoloLedger.lnk"
+    $DesktopDir = [Environment]::GetFolderPath("Desktop")
+    $DesktopShortcut = if ($DesktopDir) { Join-Path $DesktopDir "SoloLedger.lnk" } else { "" }
+
+    $bundleCandidates = @()
+    $srcDir = Join-Path $RepoRoot "src\sololedger"
+    if (Test-Path $srcDir) {
+        $bundleCandidates += @(Get-ChildItem -Path $srcDir -Recurse -File -Filter "*.py" -ErrorAction SilentlyContinue)
+    }
+    foreach ($rel in @("scripts\desktop_entry.py", "sql\schema.sql", "sql\bigquery_property_graph.sql", "docs\USER_MANUAL.html", "assets\sololedger.ico")) {
+        $full = Join-Path $RepoRoot $rel
+        if (Test-Path $full) {
+            $bundleCandidates += (Get-Item $full)
+        }
+    }
+
+    $exeExists = (Test-Path $ExePath)
+    $exeStatus = "MISSING"
+    $exeSizeMb = 0.0
+    $exeLastWrite = $null
+    $staleDesktopFiles = @()
+    if ($exeExists) {
+        $exeItem = Get-Item $ExePath
+        $exeSizeMb = [Math]::Round($exeItem.Length / 1MB, 2)
+        $exeLastWrite = $exeItem.LastWriteTime.ToString("yyyy-MM-ddTHH:mm:ssK")
+        $staleDesktopFiles = @($bundleCandidates | Where-Object { $_.LastWriteTime -gt $exeItem.LastWriteTime } | ForEach-Object {
+            $_.FullName.Substring($RepoRoot.Length + 1) -replace '\\', '/'
+        })
+        $exeStatus = if ($staleDesktopFiles.Count -eq 0) { "FRESH" } else { "STALE" }
+    }
+
+    $androidCandidates = @()
+    $androidSrc = Join-Path $RepoRoot "android\app\src"
+    if (Test-Path $androidSrc) {
+        $androidCandidates += @(Get-ChildItem -Path $androidSrc -Recurse -File -ErrorAction SilentlyContinue)
+    }
+    foreach ($relA in @("android\app\build.gradle.kts", "android\build.gradle.kts", "android\gradle\libs.versions.toml")) {
+        $fullA = Join-Path $RepoRoot $relA
+        if (Test-Path $fullA) {
+            $androidCandidates += (Get-Item $fullA)
+        }
+    }
+
+    $apkExists = (Test-Path $ApkPath)
+    $apkStatus = "MISSING"
+    $apkSizeMb = 0.0
+    $apkLastWrite = $null
+    $staleApkFiles = @()
+    if ($apkExists) {
+        $apkItem = Get-Item $ApkPath
+        $apkSizeMb = [Math]::Round($apkItem.Length / 1MB, 2)
+        $apkLastWrite = $apkItem.LastWriteTime.ToString("yyyy-MM-ddTHH:mm:ssK")
+        $staleApkFiles = @($androidCandidates | Where-Object { $_.LastWriteTime -gt $apkItem.LastWriteTime } | ForEach-Object {
+            $_.FullName.Substring($RepoRoot.Length + 1) -replace '\\', '/'
+        })
+        $apkStatus = if ($staleApkFiles.Count -eq 0) { "FRESH" } else { "STALE" }
+    }
+
+    $distPollution = @()
+    if (Test-Path $DistDir) {
+        $distPollution = @(Get-ChildItem -Path $DistDir -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '\.(db|db-wal|db-shm|db-journal)$' -or $_.Name -like '.env*'
+        } | ForEach-Object {
+            $_.FullName.Substring($RepoRoot.Length + 1) -replace '\\', '/'
+        })
+    }
+
+    $prodDbPath = Join-Path $RepoRoot "sololedger_prod.db"
+    $prodDbExists = (Test-Path $prodDbPath)
+    $prodDbKb = if ($prodDbExists) { [Math]::Round((Get-Item $prodDbPath).Length / 1KB, 1) } else { 0.0 }
+    $envExists = (Test-Path (Join-Path $RepoRoot ".env"))
+
+    $runningAppPids = @(Get-Process -Name "SoloLedger" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.Id })
+    $PidFile = Join-Path $LogsDir "server.pid"
+    $bgServerPid = $null
+    $bgServerRunning = $false
+    if (Test-Path $PidFile) {
+        $rawPid = (Get-Content $PidFile -Raw -ErrorAction SilentlyContinue).Trim()
+        if ($rawPid) {
+            $bgServerPid = $rawPid
+            $bgServerRunning = ($null -ne (Get-Process -Id $rawPid -ErrorAction SilentlyContinue))
+        }
+    }
+
+    return [ordered]@{
+        desktop_exe = [ordered]@{
+            path        = "dist/SoloLedger.exe"
+            exists      = $exeExists
+            status      = $exeStatus
+            size_mb     = $exeSizeMb
+            last_write  = $exeLastWrite
+            stale_files = $staleDesktopFiles
+        }
+        shortcuts = [ordered]@{
+            workspace_lnk = (Test-Path $RootShortcut)
+            desktop_lnk   = ([bool]$DesktopShortcut -and (Test-Path $DesktopShortcut))
+        }
+        android_apk = [ordered]@{
+            path        = "dist/SoloLedger-mobile.apk"
+            exists      = $apkExists
+            status      = $apkStatus
+            size_mb     = $apkSizeMb
+            last_write  = $apkLastWrite
+            stale_files = $staleApkFiles
+        }
+        isolation = [ordered]@{
+            dist_clean     = ($distPollution.Count -eq 0)
+            polluted_files = $distPollution
+            prod_db_exists = $prodDbExists
+            prod_db_kb     = $prodDbKb
+            dotenv_exists  = $envExists
+        }
+        processes = [ordered]@{
+            desktop_running      = ($runningAppPids.Count -gt 0)
+            desktop_pids         = $runningAppPids
+            bg_server_running    = $bgServerRunning
+            bg_server_pid        = $bgServerPid
+        }
+    }
+}
+
+function Invoke-DeployStatus([bool]$AsJson = $false) {
+    $rep = Get-DeploymentStatusReport
+    if ($AsJson) {
+        Write-Output ($rep | ConvertTo-Json -Depth 6)
+        return
+    }
+
+    Write-Host "==========================================================" -ForegroundColor Cyan
+    Write-Host " [SoloLedger Deploy] Deployment Program & Isolation Audit" -ForegroundColor Cyan
+    Write-Host "==========================================================" -ForegroundColor Cyan
+
+    $exeColor = if ($rep.desktop_exe.status -eq "FRESH") { "Green" } else { "Yellow" }
+    Write-Host "Desktop App (dist/SoloLedger.exe) : $($rep.desktop_exe.status) ($($rep.desktop_exe.size_mb) MB, Built=$($rep.desktop_exe.last_write))" -ForegroundColor $exeColor
+    if ($rep.desktop_exe.stale_files.Count -gt 0) {
+        Write-Host "  -> Newer runtime files ($($rep.desktop_exe.stale_files.Count)): $($rep.desktop_exe.stale_files -join ', ')" -ForegroundColor Yellow
+        Write-Host "  -> Action required: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1" -ForegroundColor Yellow
+    }
+
+    Write-Host "Shortcuts (Workspace / Desktop)   : Workspace=$($rep.shortcuts.workspace_lnk), Desktop=$($rep.shortcuts.desktop_lnk)"
+
+    $apkColor = if ($rep.android_apk.status -eq "FRESH") { "Green" } else { "Yellow" }
+    Write-Host "Android APK (SoloLedger-mobile)   : $($rep.android_apk.status) ($($rep.android_apk.size_mb) MB, Built=$($rep.android_apk.last_write))" -ForegroundColor $apkColor
+    if ($rep.android_apk.stale_files.Count -gt 0) {
+        Write-Host "  -> Newer android files ($($rep.android_apk.stale_files.Count)): $(($rep.android_apk.stale_files | Select-Object -First 4) -join ', ')" -ForegroundColor DarkYellow
+    }
+
+    $isoColor = if ($rep.isolation.dist_clean) { "Green" } else { "Red" }
+    $isoLabel = if ($rep.isolation.dist_clean) { "CLEAN" } else { "POLLUTED ($($rep.isolation.polluted_files -join ', '))" }
+    Write-Host "dist/ Runtime Isolation           : $isoLabel" -ForegroundColor $isoColor
+    Write-Host "Production Assets (Root)          : sololedger_prod.db=$($rep.isolation.prod_db_exists) ($($rep.isolation.prod_db_kb) KB), .env=$($rep.isolation.dotenv_exists)"
+
+    $procDesc = if ($rep.processes.desktop_running) { "RUNNING (PID=$($rep.processes.desktop_pids -join ','))" } else { "STOPPED" }
+    $bgDesc = if ($rep.processes.bg_server_running) { "RUNNING (PID=$($rep.processes.bg_server_pid))" } else { "NONE" }
+    Write-Host "Active Processes                  : Desktop=$procDesc, BackgroundServer=$bgDesc"
+}
+
 switch ($Action) {
     "review-plan" {
         Invoke-PlanReview
     }
     "graph" {
         Invoke-GraphEngineeringReport
+    }
+    "deploy-status" {
+        Invoke-DeployStatus -AsJson $Json
     }
     "verify" {
         Invoke-HarnessVerify
@@ -418,7 +586,7 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Message)) {
             throw "Commit message (-Message) is required for commit-push."
         }
-        # Step 1: Run full 5-stage verification pipeline (includes plan_review)
+        # Step 1: Run full 6-stage verification pipeline (includes plan_review & graph_engineering)
         Invoke-HarnessVerify
 
         # Step 2: Log changes to CHANGELOG.md, CLAUDE.md, and logs/dev_changes.jsonl
@@ -442,6 +610,11 @@ switch ($Action) {
         }
         $ErrorActionPreference = "Stop"
         Write-Host "  -> Successfully pushed $newSha to https://github.com/kiyoubeo/solo-ledger.git (main)" -ForegroundColor Green
+
+        $depCheck = Get-DeploymentStatusReport
+        if ($depCheck.desktop_exe.status -eq "STALE") {
+            Write-Host "`n[Deploy Warning] dist/SoloLedger.exe is STALE ($($depCheck.desktop_exe.stale_files -join ', ')). Run scripts/build_desktop.ps1 now!" -ForegroundColor Yellow
+        }
     }
     "status" {
         Write-Host "==========================================================" -ForegroundColor Cyan
@@ -469,6 +642,11 @@ switch ($Action) {
         } else {
             Write-Host "Last Verify  : NONE" -ForegroundColor Yellow
         }
+
+        $depSummary = Get-DeploymentStatusReport
+        $depColor = if ($depSummary.desktop_exe.status -eq "FRESH" -and $depSummary.isolation.dist_clean) { "Green" } else { "Yellow" }
+        $isoTag = if ($depSummary.isolation.dist_clean) { "CLEAN" } else { "POLLUTED" }
+        Write-Host "Deploy App   : Desktop=$($depSummary.desktop_exe.status) ($($depSummary.desktop_exe.size_mb)MB), APK=$($depSummary.android_apk.status), dist=$isoTag" -ForegroundColor $depColor
 
         if (Test-Path $DevChangesFile) {
             Write-Host "`nRecent Development Logs (logs/dev_changes.jsonl):" -ForegroundColor Cyan

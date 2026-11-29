@@ -2,6 +2,7 @@
 
 import json
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -780,6 +781,68 @@ def test_dashboard_streamlined_ui_removes_test_and_duplicate_controls(monkeypatc
     test_resp = client.get("/dashboard?year_month=ALL")
     assert test_resp.status_code == 200
     assert "TEST MODE" in test_resp.text
+
+
+def test_deployment_program_management_rules_and_status_audit() -> None:
+    """Verify agent deployment rules, stop-guard checks, and harness deploy-status JSON audit."""
+    repo_root = Path(__file__).resolve().parent.parent
+
+    agents_md = (repo_root / "AGENTS.md").read_text(encoding="utf-8")
+    gemini_md = (repo_root / "GEMINI.md").read_text(encoding="utf-8")
+    claude_md = (repo_root / "CLAUDE.md").read_text(encoding="utf-8")
+    deploy_policy = (repo_root / ".agents" / "rules" / "deployment-policy.md").read_text(
+        encoding="utf-8"
+    )
+    harness_policy = (repo_root / ".agents" / "rules" / "harness-policy.md").read_text(
+        encoding="utf-8"
+    )
+    harness_skill = (
+        repo_root / ".agents" / "skills" / "sololedger-harness" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    stop_guard = (repo_root / ".agents" / "scripts" / "stop_guard.ps1").read_text(
+        encoding="utf-8"
+    )
+
+    assert "AGENTS.md" in gemini_md
+    for doc_text in (agents_md, claude_md, deploy_policy, harness_policy, harness_skill):
+        assert "scripts/build_desktop.ps1" in doc_text
+        assert "SoloLedger.exe" in doc_text
+        assert "SoloLedger-mobile.apk" in doc_text
+        assert "sololedger_prod.db" in doc_text
+        assert "deploy-status" in doc_text
+
+    assert "SoloLedger Deploy Guard" in stop_guard
+    assert "staleExeSources" in stop_guard
+    assert "strayDistFiles" in stop_guard
+
+    if sys.platform == "win32":
+        harness_script = repo_root / "scripts" / "harness.ps1"
+        completed = subprocess.run(
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(harness_script),
+                "deploy-status",
+                "-Json",
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=20,
+            check=True,
+        )
+        payload = json.loads(completed.stdout)
+        assert payload["desktop_exe"]["path"] == "dist/SoloLedger.exe"
+        assert payload["desktop_exe"]["status"] in ("FRESH", "STALE", "MISSING")
+        assert payload["android_apk"]["path"] == "dist/SoloLedger-mobile.apk"
+        assert payload["isolation"]["dist_clean"] is True
+        assert "shortcuts" in payload
+        assert "processes" in payload
+
 
 
 

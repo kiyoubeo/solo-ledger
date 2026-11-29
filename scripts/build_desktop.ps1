@@ -48,6 +48,29 @@ if ($wasAppRunning) {
     Start-Sleep -Seconds 2
 }
 
+$PidFile = Join-Path $RepoRoot "logs\server.pid"
+$ServerServiceScript = Join-Path $RepoRoot "scripts\server_service.ps1"
+$wasBgServerRunning = $false
+if (Test-Path $PidFile) {
+    $bgPid = (Get-Content $PidFile -Raw -ErrorAction SilentlyContinue).Trim()
+    if ($bgPid -and (Get-Process -Id $bgPid -ErrorAction SilentlyContinue)) {
+        $wasBgServerRunning = $true
+        Write-Host "[Pre-Build] Stopping background uvicorn server (PID=$bgPid) for clean sync..." -ForegroundColor Yellow
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $ServerServiceScript stop-background | Out-Null
+        Start-Sleep -Seconds 1
+    }
+}
+
+if (Test-Path $DistDir) {
+    $strayItems = @(Get-ChildItem -Path $DistDir -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object {
+        $_.Name -match '\.(db|db-wal|db-shm|db-journal)$' -or $_.Name -like '.env*'
+    })
+    foreach ($stray in $strayItems) {
+        Write-Host "[Isolation] Removing stray runtime file in dist/: $($stray.FullName)" -ForegroundColor Yellow
+        Remove-Item -LiteralPath $stray.FullName -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $modeFlag = if ($Mode -eq "onefile") { "--onefile" } else { "--onedir" }
 
 $SchemaFile = Join-Path $RepoRoot "sql\schema.sql"
@@ -129,13 +152,18 @@ $RootShortcut = Join-Path $RepoRoot "SoloLedger.lnk"
 New-AppShortcut -ShortcutPath $RootShortcut -TargetExe $ExePath -WorkDir $RepoRoot -Icon $IconPath
 Write-Host "[Shortcut] Workspace shortcut created : $RootShortcut" -ForegroundColor Cyan
 
-if ($CreateDesktopShortcut) {
-    $DesktopDir = [Environment]::GetFolderPath("Desktop")
-    if ($DesktopDir -and (Test-Path $DesktopDir)) {
-        $DesktopShortcut = Join-Path $DesktopDir "SoloLedger.lnk"
+$DesktopDir = [Environment]::GetFolderPath("Desktop")
+if ($DesktopDir -and (Test-Path $DesktopDir)) {
+    $DesktopShortcut = Join-Path $DesktopDir "SoloLedger.lnk"
+    if ($CreateDesktopShortcut -or (Test-Path $DesktopShortcut)) {
         New-AppShortcut -ShortcutPath $DesktopShortcut -TargetExe $ExePath -WorkDir $RepoRoot -Icon $IconPath
-        Write-Host "[Shortcut] Desktop shortcut created   : $DesktopShortcut" -ForegroundColor Cyan
+        Write-Host "[Shortcut] Desktop shortcut synced    : $DesktopShortcut" -ForegroundColor Cyan
     }
+}
+
+if ($wasBgServerRunning -and (Test-Path $ServerServiceScript)) {
+    Write-Host "[Post-Build] Restarting background uvicorn server..." -ForegroundColor Green
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $ServerServiceScript start-background | Out-Null
 }
 
 if ($wasAppRunning) {

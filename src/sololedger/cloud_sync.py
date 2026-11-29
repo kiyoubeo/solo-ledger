@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sololedger.config import settings
 from sololedger.db import get_connection, init_db
@@ -15,11 +15,57 @@ from sololedger.storage_backend import StorageBackend, get_storage_backend
 
 SQLITE_MAGIC_HEADER = b"SQLite format 3\x00"
 LATEST_DB_OBJECT_KEY = "backups/sololedger_prod_latest.db"
+RUNTIME_CONFIG_FILES = ("corp_card_policy.json", "email_watcher_config.json")
+
+
+def sync_runtime_configs_to_storage(
+    archive_dir: Optional[Path] = None,
+    storage: Optional[StorageBackend] = None,
+) -> List[str]:
+    """Upload runtime JSON configuration files (card policy, email watcher) to StorageBackend."""
+    base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+    store = storage or get_storage_backend()
+    synced: List[str] = []
+    for fname in RUNTIME_CONFIG_FILES:
+        local_cfg = base_dir / fname
+        if local_cfg.is_file():
+            store.put_bytes(
+                f"configs/{fname}",
+                local_cfg.read_bytes(),
+                content_type="application/json",
+            )
+            synced.append(fname)
+    return synced
+
+
+def restore_runtime_configs_from_storage(
+    archive_dir: Optional[Path] = None,
+    storage: Optional[StorageBackend] = None,
+    overwrite: bool = False,
+) -> List[str]:
+    """Restore runtime JSON configuration files from StorageBackend on ephemeral cold start."""
+    base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+    store = storage or get_storage_backend()
+    restored: List[str] = []
+    for fname in RUNTIME_CONFIG_FILES:
+        target_cfg = base_dir / fname
+        if not overwrite and target_cfg.is_file() and target_cfg.stat().st_size > 0:
+            continue
+        remote_key = f"configs/{fname}"
+        if store.exists(remote_key):
+            raw = store.get_bytes(remote_key)
+            target_cfg.parent.mkdir(parents=True, exist_ok=True)
+            target_cfg.write_bytes(raw)
+            restored.append(fname)
+    return restored
 
 
 def backup_sqlite_snapshot_to_storage(
     db_path: Optional[str] = None,
     storage: Optional[StorageBackend] = None,
+    include_dated: bool = True,
+    sync_configs: bool = True,
+    archive_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Create a consistent hot SQLite backup and upload it to StorageBackend."""
     target_db = Path(db_path or settings.db_path)
@@ -44,17 +90,26 @@ def backup_sqlite_snapshot_to_storage(
             tmp_snapshot_path.unlink()
 
     sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
-    date_tag = datetime.now().strftime("%Y%m%d")
     latest_uri = store.put_bytes(
         LATEST_DB_OBJECT_KEY,
         snapshot_bytes,
         content_type="application/x-sqlite3",
     )
-    dated_uri = store.put_bytes(
-        f"backups/sololedger_prod_{date_tag}.db",
-        snapshot_bytes,
-        content_type="application/x-sqlite3",
-    )
+    dated_uri: Optional[str] = None
+    if include_dated:
+        date_tag = datetime.now().strftime("%Y%m%d")
+        dated_uri = store.put_bytes(
+            f"backups/sololedger_prod_{date_tag}.db",
+            snapshot_bytes,
+            content_type="application/x-sqlite3",
+        )
+
+    synced_configs: List[str] = []
+    if sync_configs:
+        synced_configs = sync_runtime_configs_to_storage(
+            archive_dir=archive_dir,
+            storage=store,
+        )
 
     return {
         "status": "backed_up",
@@ -63,6 +118,7 @@ def backup_sqlite_snapshot_to_storage(
         "dated_uri": dated_uri,
         "size_bytes": len(snapshot_bytes),
         "sha256": sha256_hex,
+        "synced_configs": synced_configs,
     }
 
 
@@ -70,22 +126,37 @@ def restore_sqlite_snapshot_from_storage(
     db_path: Optional[str] = None,
     storage: Optional[StorageBackend] = None,
     overwrite: bool = False,
+    restore_configs: bool = True,
+    archive_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Restore SQLite database snapshot from StorageBackend into target_db when needed."""
+    store = storage or get_storage_backend()
+    restored_configs: List[str] = []
+    if restore_configs:
+        try:
+            restored_configs = restore_runtime_configs_from_storage(
+                archive_dir=archive_dir,
+                storage=store,
+                overwrite=overwrite,
+            )
+        except Exception:
+            restored_configs = []
+
     target_db = Path(db_path or settings.db_path)
     if not overwrite and target_db.exists() and target_db.stat().st_size > 0:
         return {
             "status": "skipped_existing",
             "db_path": str(target_db),
             "bytes_restored": 0,
+            "restored_configs": restored_configs,
         }
 
-    store = storage or get_storage_backend()
     if not store.exists(LATEST_DB_OBJECT_KEY):
         return {
             "status": "no_remote_snapshot",
             "db_path": str(target_db),
             "bytes_restored": 0,
+            "restored_configs": restored_configs,
         }
 
     data = store.get_bytes(LATEST_DB_OBJECT_KEY)
@@ -114,7 +185,54 @@ def restore_sqlite_snapshot_from_storage(
         "status": "restored",
         "db_path": str(target_db),
         "bytes_restored": len(data),
+        "restored_configs": restored_configs,
     }
+
+
+def resolve_archived_receipt_bytes(
+    original_file_path: Optional[str],
+    archived_file_name: Optional[str],
+    archive_dir: Optional[Path] = None,
+    storage: Optional[StorageBackend] = None,
+) -> Optional[bytes]:
+    """Load archived receipt bytes from local disk or fall back to remote StorageBackend."""
+    base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+    clean_arch = str(archived_file_name or "").strip()
+    clean_orig = str(original_file_path or "").strip()
+
+    local_candidates: List[Path] = []
+    if clean_orig:
+        local_candidates.append(Path(clean_orig))
+    if clean_arch:
+        local_candidates.append(base_dir / "normalized" / clean_arch)
+
+    for candidate in local_candidates:
+        if candidate.exists() and candidate.is_file():
+            return candidate.read_bytes()
+
+    if storage is not None or settings.storage_backend_type == "gcs":
+        store = storage or get_storage_backend()
+        remote_keys: List[str] = []
+        if clean_arch:
+            remote_keys.append(f"normalized/{clean_arch}")
+        if clean_orig:
+            orig_name = Path(clean_orig).name
+            if orig_name:
+                remote_keys.append(f"original/{orig_name}")
+
+        for rkey in remote_keys:
+            try:
+                if store.exists(rkey):
+                    raw = store.get_bytes(rkey)
+                    if clean_arch:
+                        cache_target = base_dir / "normalized" / clean_arch
+                        cache_target.parent.mkdir(parents=True, exist_ok=True)
+                        cache_target.write_bytes(raw)
+                    return raw
+            except Exception:
+                continue
+
+    return None
 
 
 def run_cloud_email_sync_job(

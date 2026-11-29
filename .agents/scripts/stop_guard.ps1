@@ -1,4 +1,4 @@
-# Stop hook: Ensures all edits are verified, logged, committed, and pushed before turn completion
+# Stop hook: Ensures all edits are verified, logged, committed, pushed, and deployed binaries are kept fresh & isolated
 $ErrorActionPreference = "SilentlyContinue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -21,7 +21,69 @@ try {
     $hasUncommitted = (-not [string]::IsNullOrWhiteSpace(($dirty | Out-String)))
     $hasUnpushed = ($branchStatus -match "\[ahead\s+\d+\]")
 
+    # Deployment Program Guard:
+    # 1) No stray .db / .env runtime state files inside dist/
+    $DistDir = Join-Path $RepoRoot "dist"
+    $strayDistFiles = @()
+    if (Test-Path $DistDir) {
+        $strayDistFiles = @(Get-ChildItem -Path $DistDir -Recurse -Force -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -match '\.(db|db-wal|db-shm|db-journal)$' -or $_.Name -like '.env*'
+        } | ForEach-Object { $_.Name })
+    }
+
+    # 2) dist/SoloLedger.exe must not be older than desktop bundle inputs
+    $ExePath = Join-Path $DistDir "SoloLedger.exe"
+    $staleExeSources = @()
+    if (Test-Path $ExePath) {
+        $exeTime = (Get-Item $ExePath).LastWriteTime
+        $bundleCandidates = @()
+        $srcDir = Join-Path $RepoRoot "src\sololedger"
+        if (Test-Path $srcDir) {
+            $bundleCandidates += @(Get-ChildItem -Path $srcDir -Recurse -File -Filter "*.py" -ErrorAction SilentlyContinue)
+        }
+        foreach ($rel in @("scripts\desktop_entry.py", "sql\schema.sql", "sql\bigquery_property_graph.sql", "docs\USER_MANUAL.html", "assets\sololedger.ico")) {
+            $full = Join-Path $RepoRoot $rel
+            if (Test-Path $full) {
+                $bundleCandidates += (Get-Item $full)
+            }
+        }
+        $staleExeSources = @($bundleCandidates | Where-Object { $_.LastWriteTime -gt $exeTime } | ForEach-Object { $_.Name } | Select-Object -Unique)
+    }
+
+    # 3) If HEAD commit touched android/, dist/SoloLedger-mobile.apk must be up to date with those files
+    $staleApkFiles = @()
+    $headFiles = @(git diff-tree --no-commit-id --name-only -r HEAD 2>$null)
+    $androidHeadFiles = @($headFiles | Where-Object { $_ -like "android/*" })
+    if ($androidHeadFiles.Count -gt 0) {
+        $ApkPath = Join-Path $DistDir "SoloLedger-mobile.apk"
+        if (-not (Test-Path $ApkPath)) {
+            $staleApkFiles = $androidHeadFiles
+        } else {
+            $apkTime = (Get-Item $ApkPath).LastWriteTime
+            foreach ($relAndroid in $androidHeadFiles) {
+                $fullAndroid = Join-Path $RepoRoot ($relAndroid -replace '/', '\')
+                if ((Test-Path $fullAndroid) -and ((Get-Item $fullAndroid).LastWriteTime -gt $apkTime)) {
+                    $staleApkFiles += $relAndroid
+                }
+            }
+        }
+    }
+
+    $guardReason = ""
     if ($hasUncommitted -or $hasUnpushed) {
+        $guardReason = "[SoloLedger Harness Guard] Uncommitted changes or unpushed commits detected. Run: powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 commit-push -Message '<summary>' -Category '<feat|fix|docs|chore>' to verify, log changes, commit, and push to origin/main before ending the turn."
+    } elseif ($strayDistFiles.Count -gt 0) {
+        $joinedStray = ($strayDistFiles -join ", ")
+        $guardReason = "[SoloLedger Deploy Guard] Stray runtime DB/.env file(s) detected inside dist/ ($joinedStray). Remove stray files in dist/ or run scripts/build_desktop.ps1 so dist/ remains isolated from production ledger."
+    } elseif ($staleExeSources.Count -gt 0) {
+        $joinedStale = (($staleExeSources | Select-Object -First 5) -join ", ")
+        $guardReason = "[SoloLedger Deploy Guard] Deployed desktop binary dist/SoloLedger.exe is STALE relative to modified runtime files ($joinedStale). Run: powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1 to rebuild, smoke-check, and sync shortcuts before ending the turn."
+    } elseif ($staleApkFiles.Count -gt 0) {
+        $joinedApk = (($staleApkFiles | Select-Object -First 4) -join ", ")
+        $guardReason = "[SoloLedger Deploy Guard] Android sources changed ($joinedApk) without updating dist/SoloLedger-mobile.apk. Build assembleDebug via .\android\gradlew.bat -p android assembleDebug and copy APK to dist/SoloLedger-mobile.apk before ending the turn."
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($guardReason)) {
         $LogsDir = Join-Path $RepoRoot "logs"
         $StateFile = Join-Path $LogsDir "stop_guard_state.json"
         $retryCount = 0
@@ -39,7 +101,7 @@ try {
 
             $resp = [ordered]@{
                 decision = "continue"
-                reason   = "[SoloLedger Harness Guard] Uncommitted changes or unpushed commits detected. Run: powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 commit-push -Message '<summary>' -Category '<feat|fix|docs|chore>' to verify, log changes, commit, and push to origin/main before ending the turn."
+                reason   = $guardReason
             } | ConvertTo-Json -Compress
             Write-Output $resp
             exit 0

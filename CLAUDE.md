@@ -11,6 +11,7 @@
 1. **하네스 검증 필수**: 모든 코드/문서 수정 후 `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 verify`를 통해 구문 검사(`compileall`), 정적 분석(`ruff`), DB 스키마 무결성, 자동화 테스트(`pytest`) 통과 여부를 확인한다.
 2. **모든 개발 변경사항 로그 기록**: 변경사항 발생 시 반드시 아래 `[변경 이력]`과 `CHANGELOG.md`, `logs/dev_changes.jsonl`에 기록을 남긴다.
 3. **항상 편집 이후 커밋·푸시**: 편집 및 검증이 끝나면 `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 commit-push -Message "변경 내용" -Category "feat"`를 실행하여 변경 로그 기록 + 커밋 + `origin/main` 푸시를 완료한다.
+4. **배포프로그램 최신화 및 운영 원장 보호**: 런타임 소스(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`) 수정 시 반드시 `powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1`로 `dist/SoloLedger.exe` 재빌드·자가진단(`--check-only`) 및 바로가기 갱신을 수행하고(`android/` 수정 시 `dist/SoloLedger-mobile.apk` 동기화, 백그라운드 서버 기동 중일 때 재시작), 루트 운영 데이터(`sololedger_prod.db`, `archive/`, `.env`, `company/`) 오염·초기화 및 `dist/` 내 `.db`/`.env` 방치를 엄격히 금지한다(`scripts/harness.ps1 deploy-status`로 점검).
 
 ## 변경 이력 (Change Log)
 
@@ -96,3 +97,4 @@
 | 2026-11-29 | .env.example, docs/USER_MANUAL.html, docs/USER_MANUAL.md, logs/architecture_graph.json (+6 files) | [feat] 배포(production) 모드 기본 전환, CLI 원장 초기화 보호 가드 추가 및 매뉴얼 갱신 |
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, src/sololedger/config.py, tests/test_desktop_app.py | [fix] 데스크톱 빌드 폴더(dist) 실행 시에도 루트 운영 원장(sololedger_prod.db)으로 고정되도록 경로 해석 보강 |
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl, tests/conftest.py | [fix] pytest 실행 시 모든 테스트가 임시 격리 DB·아카이브를 사용하도록 autouse 픽스처 적용하여 운영 원장 오염 방지 |
+| 2026-11-29 | .agents/rules/harness-policy.md, .agents/scripts/stop_guard.ps1, .agents/skills/sololedger-harness/SKILL.md, AGENTS.md (+17 files) | [feat] Cloud Run GCS 자동 영속성·콜드스타트 증빙 복원 보강, 원클릭 배포 스크립트(deploy_cloudrun.ps1) 및 배포 산출물 최신화 정책 반영 |

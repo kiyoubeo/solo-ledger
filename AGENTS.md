@@ -10,12 +10,13 @@
   - 기본 SQLite DB: `sololedger_prod.db` (`SOLOLEDGER_DB_PATH`)
   - 인증 헤더 / 환경변수: `SOLOLEDGER_API_KEY` (또는 `X-API-Key`)
   - 텔레그램 봇: `법인전표봇 (@SoloLedgerBot)`
+  - 배포 실행 프로그램: `dist/SoloLedger.exe` (`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`), 모바일 `dist/SoloLedger-mobile.apk`
 
 ---
 
 ## 2. 필수 하네스 엔지니어링 수칙 (절대 준수)
 
-이 작업 공간에서 코드를 생성, 수정, 리팩토링하거나 문서를 변경하는 모든 에이전트는 **반드시** 아래 3단계 프로토콜을 준수해야 합니다.
+이 작업 공간에서 코드를 생성, 수정, 리팩토링하거나 문서를 변경하는 모든 에이전트는 **반드시** 아래 4단계 프로토콜을 준수해야 합니다.
 
 ### 수칙 1: 개발 계획서 사전 검토 (`review-plan`), 그래프 점검 (`graph`) 및 6단계 하네스 검증 (`verify`)
 - 새로운 Phase 또는 기능 개발을 시작하기 전, 개발 계획서([docs/DEVELOPMENT_PLAN.md](./docs/DEVELOPMENT_PLAN.md))의 목표 산출물·API 엔드포인트·테스트 대상을 검토합니다:
@@ -47,3 +48,17 @@
   ```
   *(Category 값 예시: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`)*
 - 작업 종료 시점에 `git status --porcelain`은 비어 있어야 하며(Working Tree Clean), 로컬 `main` 브랜치와 `origin/main`이 완전히 동기화되어 있어야 합니다.
+
+### 수칙 4: 배포프로그램 최신화, 프로세스 동기화 및 운영 원장 보호 (`build_desktop.ps1` / `deploy-status`)
+- **데스크톱 배포본(`dist/SoloLedger.exe`) 즉시 재빌드 의무**: `dist/`는 `.gitignore` 대상이므로 소스 커밋만으로는 실행 파일이 갱신되지 않습니다. 번들 대상 파일(`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`)을 수정한 경우 반드시 작업 종료 전 아래 명령으로 재빌드·헤드리스 스모크 검증(`--check-only`) 및 바로가기(`SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`) 동기화를 완료해야 합니다:
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
+  ```
+- **모바일·서버·클라우드 배포 산출물 동기화**:
+  - `android/` 하위 코드 수정 시 `.\android\gradlew.bat -p android assembleDebug` 빌드 후 `dist/SoloLedger-mobile.apk`(`GET /download/apk` 배포 경로)를 최신화합니다.
+  - `SoloLedger.exe`는 `127.0.0.1:8000`의 기존 서버를 우선 재사용(`reuse_existing`)하므로, 별도 백그라운드 서버(`scripts/server_service.ps1` / `logs/server.pid`)가 기동 중일 때 백엔드를 수정했다면 반드시 백그라운드 서버도 재기동합니다.
+  - 의존성(`pyproject.toml`), 환경변수, 포트(`8000`), 정적 리소스 경로 변경 시 `Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml` 정합성을 함께 유지합니다.
+- **운영 원장(`sololedger_prod.db`)·증빙(`archive/`) 절대 보호 및 `dist/` 격리**:
+  - 사용자의 명시적 승인 및 사전 백업(`backup-nas` 또는 스냅샷 복사) 없이 루트 운영 자산(`sololedger_prod.db`, `archive/`, `.env`, `company/`)을 삭제, 초기화(`reset-test`), 덮어쓰기, 임의 변조하는 행위를 엄격히 금지합니다.
+  - 모든 `pytest` 테스트는 격리된 임시 경로(`tests/conftest.py`)에서만 실행되어야 하며, `dist/` 및 `build/` 내부에 `.db`, `.db-wal`, `.db-shm`, `.env` 파일을 생성·방치해서는 안 됩니다.
+- **배포 상태 점검**: 작업 전후 `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 deploy-status`로 배포 바이너리 최신성(`FRESH`/`STALE`), `dist/` 격리 상태, 실행 프로세스를 점검합니다(상세 정책: [.agents/rules/deployment-policy.md](./.agents/rules/deployment-policy.md)).

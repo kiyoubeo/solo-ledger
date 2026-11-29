@@ -37,13 +37,26 @@ Use `scripts/harness.ps1` to verify changes, record development logs, and commit
    - Inspect `logs/last_verification.json` or `logs/architecture_graph.json` if any check fails.
    - Run `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 graph` to audit the engineering graph standalone.
 
-3. **Log, Commit, and Push (Atomic Execution)**:
+3. **Rebuild & Sync Deployed Programs When Runtime Inputs Change**:
+   - `dist/` is gitignored, so source commits alone do **not** update user-facing executables.
+   - Whenever any desktop bundle input (`src/sololedger/`, `scripts/desktop_entry.py`, `sql/`, `docs/USER_MANUAL.html`, `assets/sololedger.ico`) is modified, rebuild `dist/SoloLedger.exe`, run the headless `--check-only` smoke check, and refresh shortcuts:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File scripts/build_desktop.ps1
+     ```
+   - Whenever `android/` files change, run `.\android\gradlew.bat -p android assembleDebug` and copy the resulting APK to `dist/SoloLedger-mobile.apk`.
+   - Never delete, reset (`reset-test`), or pollute root production assets (`sololedger_prod.db`, `archive/`, `.env`, `company/`), and never place `.db`/`.env` files inside `dist/` or `build/`.
+   - Audit deployment freshness & isolation anytime with:
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 deploy-status
+     ```
+
+4. **Log, Commit, and Push (Atomic Execution)**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 commit-push -Message "구현 및 변경 내용 요약" -Category "feat"
    ```
    - Automatically runs `verify`, appends entries to `CHANGELOG.md`, `CLAUDE.md`, and `logs/dev_changes.jsonl`, creates the Git commit, and pushes to `origin main`.
 
-4. **Check Harness Status**:
+5. **Check Harness Status**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 status
    ```

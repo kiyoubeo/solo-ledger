@@ -1,0 +1,31 @@
+# Ignore local virtualenvs, caches, git metadata, secrets, and local ledger DBs
+.git/
+.agents/
+.githooks/
+.venv/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+
+# Ignore build artifacts and mobile Gradle workspace
+build/
+dist/
+android/
+
+# Ignore runtime secrets, local SQLite databases, archives, and logs
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.lnk
+archive/
+archive_*/
+company/
+data/
+logs/
+references/
+tests/

@@ -29,6 +29,7 @@ from sololedger.bq_graph_exporter import (
 )
 from sololedger.cloud_sync import (
     backup_sqlite_snapshot_to_storage,
+    resolve_archived_receipt_bytes,
     restore_sqlite_snapshot_from_storage,
     run_cloud_email_sync_job,
 )
@@ -177,6 +178,11 @@ async def lifespan(app: FastAPI):
     finally:
         if watcher_task is not None:
             watcher_task.cancel()
+        if settings.cloud_mode and settings.storage_backend_type == "gcs" and settings.gcs_bucket:
+            try:
+                backup_sqlite_snapshot_to_storage(include_dated=False)
+            except Exception:
+                pass
 
 
 app = FastAPI(
@@ -276,6 +282,27 @@ async def add_private_network_access_header(request: Request, call_next):
             resp = Response(status_code=204)
         else:
             resp = await call_next(request)
+            if (
+                settings.cloud_mode
+                and settings.storage_backend_type == "gcs"
+                and settings.gcs_bucket
+                and request.method in ("POST", "PATCH", "DELETE")
+                and 200 <= resp.status_code < 300
+                and request.url.path
+                not in (
+                    "/login",
+                    "/api/v1/auth/login",
+                    "/api/v1/cloud/jobs/snapshot-backup",
+                    "/api/v1/cloud/jobs/email-sync",
+                )
+            ):
+                try:
+                    await asyncio.to_thread(
+                        backup_sqlite_snapshot_to_storage,
+                        include_dated=False,
+                    )
+                except Exception:
+                    pass
         resp.headers["Access-Control-Allow-Origin"] = "*"
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
         resp.headers["Access-Control-Allow-Headers"] = "*"
@@ -1286,22 +1313,20 @@ async def get_transaction_receipt_detail(tx_id: int):
                         marketplace_seller = str(parsed_meta["marketplace_seller"]).strip() or None
                 except Exception:
                     pass
-            candidates = [
-                Path(rec_dict["original_file_path"]),
-                settings.archive_dir / "normalized" / str(archived_name or ""),
-            ]
-            for p in candidates:
-                if p.exists() and p.is_file():
-                    has_file = True
-                    head = p.read_bytes()[:12]
-                    if (
-                        head.startswith(b"\x89PNG")
-                        or head.startswith(b"\xff\xd8")
-                        or head.startswith(b"GIF8")
-                        or head.startswith(b"RIFF")
-                    ):
-                        is_renderable_image = True
-                    break
+            raw_receipt = resolve_archived_receipt_bytes(
+                rec_dict.get("original_file_path"),
+                archived_name,
+            )
+            if raw_receipt is not None:
+                has_file = True
+                head = raw_receipt[:12]
+                if (
+                    head.startswith(b"\x89PNG")
+                    or head.startswith(b"\xff\xd8")
+                    or head.startswith(b"GIF8")
+                    or head.startswith(b"RIFF")
+                ):
+                    is_renderable_image = True
 
         card_code = str(tx_dict.get("card_last4") or "0000")
         print_title = build_receipt_print_title(
@@ -1407,15 +1432,15 @@ async def serve_transaction_receipt_file(tx_id: int):
         if row is None:
             raise HTTPException(status_code=404, detail=f"No receipt attached to #{tx_id}.")
 
-        candidates = [
-            Path(row["original_file_path"]),
-            settings.archive_dir / "normalized" / str(row["archived_file_name"] or ""),
-        ]
-        target_path = next((p for p in candidates if p.exists() and p.is_file()), None)
-        if target_path is None:
+        raw = resolve_archived_receipt_bytes(
+            row["original_file_path"],
+            row["archived_file_name"],
+        )
+        if raw is None:
             raise HTTPException(status_code=404, detail="Receipt file not found on disk.")
 
-        raw = target_path.read_bytes()
+        name_hint = str(row["archived_file_name"] or row["original_file_path"] or "")
+        suffix_lower = Path(name_hint).suffix.lower()
         headers: Dict[str, str] = {}
         if raw.startswith(b"\x89PNG"):
             media = "image/png"
@@ -1425,7 +1450,7 @@ async def serve_transaction_receipt_file(tx_id: int):
             media = "image/gif"
         elif raw.startswith(b"%PDF"):
             media = "application/pdf"
-        elif target_path.suffix.lower() in (".html", ".htm") or b"<!DOCTYPE html" in raw[:120]:
+        elif suffix_lower in (".html", ".htm") or b"<!DOCTYPE html" in raw[:120]:
             media = "text/html; charset=utf-8"
             headers["Content-Security-Policy"] = (
                 "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
@@ -2226,13 +2251,24 @@ async def download_android_apk_endpoint():
         / "app-debug.apk",
     ]
     apk_path = next((p for p in candidates if p.exists() and p.is_file()), None)
-    if apk_path is None:
+    apk_bytes: Optional[bytes] = None
+    if apk_path is not None:
+        apk_bytes = apk_path.read_bytes()
+    elif settings.storage_backend_type == "gcs":
+        try:
+            store = get_storage_backend()
+            if store.exists("mobile/SoloLedger-mobile.apk"):
+                apk_bytes = store.get_bytes("mobile/SoloLedger-mobile.apk")
+        except Exception:
+            apk_bytes = None
+
+    if apk_bytes is None:
         raise HTTPException(
             status_code=404,
             detail="Android APK file not found. Build android:assembleDebug first.",
         )
     return Response(
-        content=apk_path.read_bytes(),
+        content=apk_bytes,
         media_type="application/vnd.android.package-archive",
         headers={
             "Content-Disposition": f'attachment; filename="SoloLedger-v{__version__}.apk"'
