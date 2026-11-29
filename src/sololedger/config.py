@@ -25,6 +25,8 @@ def _resolve_project_root(
     home_env: Optional[str] = None,
     frozen: Optional[bool] = None,
     executable: Optional[str] = None,
+    module_file: Optional[str] = None,
+    cwd: Optional[Path] = None,
 ) -> Path:
     """Return mutable runtime workspace directory (DB, .env, archive) across source & .exe runs."""
     explicit_home = home_env if home_env is not None else os.getenv("SOLOLEDGER_HOME", "")
@@ -48,7 +50,13 @@ def _resolve_project_root(
             return exe_dir
         return exe_dir
 
-    return Path(__file__).resolve().parent.parent.parent
+    src_root = Path(module_file or __file__).resolve().parent.parent.parent
+    if (src_root / "pyproject.toml").exists() or (src_root / "sql").exists():
+        return src_root
+    active_cwd = (cwd or Path.cwd()).resolve()
+    if (active_cwd / "pyproject.toml").exists() or (active_cwd / "sql").exists():
+        return active_cwd
+    return src_root
 
 
 BUNDLE_ROOT = _resolve_bundle_root()
@@ -56,14 +64,12 @@ PROJECT_ROOT = _resolve_project_root()
 
 
 def resolve_bundled_path(*parts: str) -> Path:
-    """Resolve a static file from PROJECT_ROOT first, falling back to BUNDLE_ROOT."""
-    project_candidate = PROJECT_ROOT.joinpath(*parts)
-    if project_candidate.exists():
-        return project_candidate
-    bundle_candidate = BUNDLE_ROOT.joinpath(*parts)
-    if bundle_candidate.exists():
-        return bundle_candidate
-    return project_candidate
+    """Resolve a static file from PROJECT_ROOT, BUNDLE_ROOT, or CWD (container site-packages)."""
+    for root in (PROJECT_ROOT, BUNDLE_ROOT, Path.cwd().resolve()):
+        candidate = root.joinpath(*parts)
+        if candidate.exists():
+            return candidate
+    return PROJECT_ROOT.joinpath(*parts)
 
 
 DEFAULT_SCHEMA_PATH = resolve_bundled_path("sql", "schema.sql")

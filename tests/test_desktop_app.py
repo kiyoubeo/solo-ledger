@@ -844,5 +844,26 @@ def test_deployment_program_management_rules_and_status_audit() -> None:
         assert "processes" in payload
 
 
+def test_wheel_site_packages_path_resolution_falls_back_to_workdir(tmp_path: Path) -> None:
+    site_pkg_cfg = (
+        tmp_path / "usr" / "local" / "lib" / "python3.12" / "site-packages" / "sololedger" / "config.py"
+    )
+    site_pkg_cfg.parent.mkdir(parents=True)
+    site_pkg_cfg.write_text("# mock site-packages module\n", encoding="utf-8")
+
+    app_workdir = tmp_path / "app"
+    (app_workdir / "sql").mkdir(parents=True)
+    (app_workdir / "sql" / "schema.sql").write_text("-- schema\n", encoding="utf-8")
+
+    resolved = _resolve_project_root(
+        home_env="",
+        frozen=False,
+        module_file=str(site_pkg_cfg),
+        cwd=app_workdir,
+    )
+    assert resolved == app_workdir.resolve()
+
+
+
 
 

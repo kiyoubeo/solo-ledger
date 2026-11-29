@@ -4,6 +4,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    SOLOLEDGER_HOME=/app \
     SOLOLEDGER_DB_PATH=/app/data/sololedger_prod.db \
     SOLOLEDGER_ARCHIVE_DIR=/app/archive
 

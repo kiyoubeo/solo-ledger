@@ -354,6 +354,7 @@ Write-Host "      -> Built & pushed $ImageUri" -ForegroundColor Green
 # 6. Deploy Cloud Run service (max-instances=1 for SQLite safety)
 Write-Host "[7/8] Deploying Cloud Run service ($ServiceName)..." -ForegroundColor Cyan
 $EnvVarsList = @(
+    "SOLOLEDGER_HOME=/app",
     "SOLOLEDGER_ENV=production",
     "SOLOLEDGER_CLOUD_MODE=true",
     "SOLOLEDGER_STORAGE_BACKEND=gcs",

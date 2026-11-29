@@ -87,3 +87,4 @@
 | 2026-11-29 | `feat` | `.agents/rules/harness-policy.md, .agents/scripts/stop_guard.ps1, .agents/skills/sololedger-harness/SKILL.md, AGENTS.md (+17 files)` | Cloud Run GCS 자동 영속성·콜드스타트 증빙 복원 보강, 원클릭 배포 스크립트(deploy_cloudrun.ps1) 및 배포 산출물 최신화 정책 반영 | `PASSED` |
 | 2026-11-29 | `feat` | `.agents/rules/deployment-policy.md, AGENTS.md, GEMINI.md, logs/last_verification.json (+2 files)` | 배포프로그램 관리 에이전트 규칙(AGENTS.md 수칙 4, deployment-policy, deploy-status, stop_guard) 구축 및 GEMINI.md 단일 원본 연동 | `PASSED` |
 | 2026-11-29 | `fix` | `logs/last_verification.json, logs/verification_history.jsonl, scripts/deploy_cloudrun.ps1` | Cloud Build 기본 컴퓨트 서비스 계정 빌더·로그·스토리지 IAM 권한 자동 부여 보강 | `PASSED` |
+| 2026-11-29 | `fix` | `Dockerfile, deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl (+3 files)` | 컨테이너 site-packages 설치 환경의 정적 리소스(sql/docs) 경로 해석 보강 및 SOLOLEDGER_HOME 지정 | `PASSED` |

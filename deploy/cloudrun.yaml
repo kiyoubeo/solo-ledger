@@ -28,6 +28,8 @@ spec:
               cpu: "1"
               memory: 512Mi
           env:
+            - name: SOLOLEDGER_HOME
+              value: /app
             - name: SOLOLEDGER_ENV
               value: production
             - name: SOLOLEDGER_CLOUD_MODE
