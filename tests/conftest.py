@@ -7,7 +7,7 @@ from sololedger.api import app
 from sololedger.db import get_connection, init_db
 
 
-@pytest.fixture()
+@pytest.fixture(autouse=True)
 def test_db_path(tmp_path, monkeypatch):
     """Provide a temporary SQLite database and archive directory initialized with schema.sql."""
     db_file = tmp_path / "test_sololedger.db"

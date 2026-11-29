@@ -83,3 +83,4 @@
 | 2026-11-28 | `refactor` | `docs/USER_MANUAL.html, docs/USER_MANUAL.md, logs/last_verification.json, logs/verification_history.jsonl (+2 files)` | 대시보드 불필요 테스트·중복 기능 제거 및 조회 필터 2줄 압축 정리 | `PASSED` |
 | 2026-11-29 | `feat` | `.env.example, docs/USER_MANUAL.html, docs/USER_MANUAL.md, logs/architecture_graph.json (+6 files)` | 배포(production) 모드 기본 전환, CLI 원장 초기화 보호 가드 추가 및 매뉴얼 갱신 | `PASSED` |
 | 2026-11-29 | `fix` | `logs/last_verification.json, logs/verification_history.jsonl, src/sololedger/config.py, tests/test_desktop_app.py` | 데스크톱 빌드 폴더(dist) 실행 시에도 루트 운영 원장(sololedger_prod.db)으로 고정되도록 경로 해석 보강 | `PASSED` |
+| 2026-11-29 | `fix` | `logs/last_verification.json, logs/verification_history.jsonl, tests/conftest.py` | pytest 실행 시 모든 테스트가 임시 격리 DB·아카이브를 사용하도록 autouse 픽스처 적용하여 운영 원장 오염 방지 | `PASSED` |
