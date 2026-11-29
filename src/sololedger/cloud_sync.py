@@ -1,13 +1,19 @@
-"""Phase 9 Serverless SQLite Snapshot Sync, Cloud Scheduler Jobs & NAS Pull Helpers."""
+"""Phase 9 Serverless SQLite Snapshot Sync, PC-Cloud Bidirectional Sync & Scheduler Jobs."""
 
+import base64
 import hashlib
+import json
 import os
 import sqlite3
 import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
+import httpx
+
+from sololedger import __version__
 from sololedger.config import settings
 from sololedger.db import get_connection, init_db
 from sololedger.email_watcher import load_email_watcher_config, sync_imap_order_emails
@@ -16,6 +22,105 @@ from sololedger.storage_backend import StorageBackend, get_storage_backend
 SQLITE_MAGIC_HEADER = b"SQLite format 3\x00"
 LATEST_DB_OBJECT_KEY = "backups/sololedger_prod_latest.db"
 RUNTIME_CONFIG_FILES = ("corp_card_policy.json", "email_watcher_config.json")
+
+
+def export_consistent_sqlite_bytes(db_path: Optional[str] = None) -> bytes:
+    """Create a consistent single-file SQLite hot backup in memory/temp and return raw bytes."""
+    target_db = Path(db_path or settings.db_path)
+    init_db(str(target_db))
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp_file:
+        tmp_snapshot_path = Path(tmp_file.name)
+
+    try:
+        src_conn = get_connection(str(target_db))
+        dst_conn = sqlite3.connect(str(tmp_snapshot_path))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+
+        return tmp_snapshot_path.read_bytes()
+    finally:
+        if tmp_snapshot_path.exists():
+            tmp_snapshot_path.unlink()
+
+
+def read_local_runtime_configs_dict(archive_dir: Optional[Path] = None) -> Dict[str, str]:
+    """Read local runtime JSON config files as a filename -> raw JSON text dictionary."""
+    base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+    configs: Dict[str, str] = {}
+    for fname in RUNTIME_CONFIG_FILES:
+        cfg_file = base_dir / fname
+        if cfg_file.is_file():
+            try:
+                raw_text = cfg_file.read_text(encoding="utf-8")
+                json.loads(raw_text)
+                configs[fname] = raw_text
+            except Exception:
+                continue
+    return configs
+
+
+def get_local_ledger_fingerprint(
+    db_path: Optional[str] = None,
+    archive_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Compute version, transaction counts, totals, timestamps, and SHA-256 of active ledger."""
+    target_db = Path(db_path or settings.db_path)
+    snapshot_bytes = export_consistent_sqlite_bytes(str(target_db))
+    sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
+
+    conn = get_connection(str(target_db))
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT
+                COUNT(*) AS tx_count,
+                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED' THEN 1 ELSE 0 END), 0)
+                    AS non_canceled_tx_count,
+                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                    AND COALESCE(account_code, '') != '900' THEN 1 ELSE 0 END), 0)
+                    AS active_tx_count,
+                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                    AND COALESCE(account_code, '') = '900' THEN 1 ELSE 0 END), 0)
+                    AS excluded_tx_count,
+                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                    AND COALESCE(account_code, '') != '900' THEN total_amount ELSE 0 END), 0)
+                    AS active_total_amount,
+                MIN(transacted_at) AS min_transacted_at,
+                MAX(transacted_at) AS max_transacted_at,
+                MAX(updated_at) AS max_updated_at
+            FROM card_transactions
+            """
+        )
+        row = dict(cur.fetchone())
+        cur.execute("SELECT COUNT(*) FROM tax_classification_rules WHERE is_active = 1")
+        active_rules = int(cur.fetchone()[0])
+    finally:
+        conn.close()
+
+    base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+    return {
+        "version": __version__,
+        "cloud_mode": settings.cloud_mode,
+        "storage_backend": settings.storage_backend_type,
+        "db_path": str(target_db),
+        "tx_count": int(row["tx_count"] or 0),
+        "non_canceled_tx_count": int(row["non_canceled_tx_count"] or 0),
+        "active_tx_count": int(row["active_tx_count"] or 0),
+        "excluded_tx_count": int(row["excluded_tx_count"] or 0),
+        "active_total_amount": int(row["active_total_amount"] or 0),
+        "active_tax_rules": active_rules,
+        "min_transacted_at": row["min_transacted_at"],
+        "max_transacted_at": row["max_transacted_at"],
+        "max_updated_at": row["max_updated_at"],
+        "size_bytes": len(snapshot_bytes),
+        "sha256": sha256_hex,
+        "present_configs": sorted(read_local_runtime_configs_dict(base_dir).keys()),
+    }
 
 
 def sync_runtime_configs_to_storage(
@@ -70,24 +175,7 @@ def backup_sqlite_snapshot_to_storage(
     """Create a consistent hot SQLite backup and upload it to StorageBackend."""
     target_db = Path(db_path or settings.db_path)
     store = storage or get_storage_backend()
-    init_db(str(target_db))
-
-    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp_file:
-        tmp_snapshot_path = Path(tmp_file.name)
-
-    try:
-        src_conn = get_connection(str(target_db))
-        dst_conn = sqlite3.connect(str(tmp_snapshot_path))
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-            src_conn.close()
-
-        snapshot_bytes = tmp_snapshot_path.read_bytes()
-    finally:
-        if tmp_snapshot_path.exists():
-            tmp_snapshot_path.unlink()
+    snapshot_bytes = export_consistent_sqlite_bytes(str(target_db))
 
     sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
     latest_uri = store.put_bytes(
@@ -294,4 +382,388 @@ def build_nas_pull_sync_command(
         "destination_dir": dest,
         "gcloud_rsync": f'gcloud storage rsync "{gs_uri}" "{dest}" --recursive',
         "rclone_copy": f'rclone copy "{rclone_src}" "{dest}" --update',
+    }
+
+
+def apply_sqlite_snapshot_bytes(
+    snapshot_bytes: bytes,
+    expected_sha256: Optional[str] = None,
+    configs: Optional[Dict[str, str]] = None,
+    db_path: Optional[str] = None,
+    archive_dir: Optional[Path] = None,
+    storage: Optional[StorageBackend] = None,
+    persist_to_storage: bool = True,
+    create_safety_backup: bool = True,
+) -> Dict[str, Any]:
+    """Validate and atomically apply a SQLite snapshot (plus runtime configs) to target_db."""
+    if not snapshot_bytes or len(snapshot_bytes) < 100 or snapshot_bytes[:16] != SQLITE_MAGIC_HEADER:
+        raise ValueError("Invalid or corrupted SQLite snapshot header.")
+
+    actual_sha256 = hashlib.sha256(snapshot_bytes).hexdigest()
+    if expected_sha256 and expected_sha256.strip().lower() != actual_sha256.lower():
+        raise ValueError(
+            f"SQLite snapshot SHA-256 mismatch (expected={expected_sha256}, actual={actual_sha256})."
+        )
+
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp_file:
+        tmp_src_path = Path(tmp_file.name)
+        tmp_file.write(snapshot_bytes)
+
+    try:
+        chk_conn = sqlite3.connect(str(tmp_src_path))
+        try:
+            chk_cur = chk_conn.cursor()
+            integrity = str(chk_cur.execute("PRAGMA integrity_check").fetchone()[0]).strip().lower()
+            if integrity != "ok":
+                raise ValueError(f"SQLite snapshot failed integrity_check: {integrity}")
+            tables = {
+                r[0]
+                for r in chk_cur.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "card_transactions" not in tables:
+                raise ValueError("SQLite snapshot is missing required table 'card_transactions'.")
+        finally:
+            chk_conn.close()
+
+        target_db = Path(db_path or settings.db_path)
+        base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+        target_db.parent.mkdir(parents=True, exist_ok=True)
+
+        safety_backup_path: Optional[str] = None
+        if create_safety_backup and target_db.exists() and target_db.stat().st_size > 0:
+            backups_dir = base_dir / "backups"
+            backups_dir.mkdir(parents=True, exist_ok=True)
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            bkp_file = backups_dir / f"pre_sync_{stamp}.db"
+            old_conn = sqlite3.connect(str(target_db), timeout=15.0)
+            bkp_conn = sqlite3.connect(str(bkp_file))
+            try:
+                old_conn.backup(bkp_conn)
+            finally:
+                bkp_conn.close()
+                old_conn.close()
+            safety_backup_path = str(bkp_file)
+
+        src_conn = sqlite3.connect(str(tmp_src_path))
+        dst_conn = sqlite3.connect(str(target_db), timeout=15.0)
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            dst_conn.close()
+            src_conn.close()
+    finally:
+        if tmp_src_path.exists():
+            tmp_src_path.unlink()
+
+    init_db(str(target_db))
+
+    applied_configs: List[str] = []
+    if configs:
+        base_dir.mkdir(parents=True, exist_ok=True)
+        for fname in RUNTIME_CONFIG_FILES:
+            raw_json = configs.get(fname)
+            if raw_json and isinstance(raw_json, str):
+                json.loads(raw_json)
+                (base_dir / fname).write_text(raw_json, encoding="utf-8")
+                applied_configs.append(fname)
+
+    storage_backup: Optional[Dict[str, Any]] = None
+    if persist_to_storage and (storage is not None or settings.storage_backend_type == "gcs"):
+        storage_backup = backup_sqlite_snapshot_to_storage(
+            db_path=str(target_db),
+            storage=storage,
+            include_dated=True,
+            sync_configs=True,
+            archive_dir=base_dir,
+        )
+
+    fp = get_local_ledger_fingerprint(db_path=str(target_db), archive_dir=base_dir)
+    return {
+        "status": "applied",
+        "safety_backup_path": safety_backup_path,
+        "applied_configs": applied_configs,
+        "storage_backup": storage_backup,
+        "fingerprint": fp,
+    }
+
+
+def validate_cloud_base_url(raw_url: Optional[str] = None) -> str:
+    """Resolve and validate Cloud Run base URL with SSRF protection in production."""
+    configured = settings.cloud_url
+    candidate = (raw_url or configured or "").strip().rstrip("/")
+    if not candidate:
+        raise ValueError("SOLOLEDGER_CLOUD_URL이 설정되지 않았습니다.")
+
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"유효하지 않은 클라우드 URL 형식입니다: {candidate}")
+
+    if settings.is_production and configured and raw_url:
+        cfg_parsed = urlparse(configured)
+        if parsed.scheme != cfg_parsed.scheme or parsed.netloc.lower() != cfg_parsed.netloc.lower():
+            raise ValueError(
+                "프로덕션 환경에서는 설정된 SOLOLEDGER_CLOUD_URL 이외의 호스트를 지정할 수 없습니다."
+            )
+    return candidate
+
+
+def get_cloud_sync_status(
+    cloud_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    db_path: Optional[str] = None,
+    archive_dir: Optional[Path] = None,
+    transport: Optional[httpx.BaseTransport] = None,
+) -> Dict[str, Any]:
+    """Compare local PC ledger & app version against live Cloud Run instance."""
+    local_fp = get_local_ledger_fingerprint(db_path=db_path, archive_dir=archive_dir)
+    if settings.cloud_mode and not cloud_url:
+        return {
+            "mode": "cloud_instance",
+            "configured": True,
+            "reachable": True,
+            "in_sync": True,
+            "version_match": True,
+            "tx_count_match": True,
+            "amount_match": True,
+            "sha256_match": True,
+            "diff_reasons": [],
+            "local": local_fp,
+            "cloud": local_fp,
+            "cloud_url": settings.cloud_url or None,
+        }
+
+    target_url = (cloud_url or settings.cloud_url or "").strip().rstrip("/")
+    if not target_url:
+        return {
+            "mode": "pc_local",
+            "configured": False,
+            "reachable": False,
+            "in_sync": False,
+            "version_match": False,
+            "tx_count_match": False,
+            "amount_match": False,
+            "sha256_match": False,
+            "diff_reasons": ["클라우드 URL(SOLOLEDGER_CLOUD_URL) 미설정"],
+            "local": local_fp,
+            "cloud": None,
+            "cloud_url": None,
+        }
+
+    validated_url = validate_cloud_base_url(target_url)
+    auth_key = api_key if api_key is not None else settings.api_key
+    headers = {"X-API-Key": auth_key} if auth_key else {}
+
+    remote_fp: Optional[Dict[str, Any]] = None
+    legacy_fallback = False
+    try:
+        with httpx.Client(timeout=15.0, transport=transport) as client:
+            resp = client.get(f"{validated_url}/api/v1/cloud/sync/fingerprint", headers=headers)
+            if resp.status_code == 200:
+                remote_fp = resp.json()
+            elif resp.status_code == 404:
+                legacy_fallback = True
+                h_resp = client.get(f"{validated_url}/health", headers=headers)
+                h_resp.raise_for_status()
+                h_data = h_resp.json()
+                s_resp = client.get(f"{validated_url}/api/v1/dashboard/summary", headers=headers)
+                s_resp.raise_for_status()
+                s_data = s_resp.json()
+                periods = s_data.get("monthly_periods") or []
+                non_canceled_cnt = sum(int(p.get("tx_count") or 0) for p in periods)
+                remote_fp = {
+                    "version": str(h_data.get("version") or "unknown"),
+                    "cloud_mode": True,
+                    "storage_backend": "gcs",
+                    "tx_count": non_canceled_cnt,
+                    "non_canceled_tx_count": non_canceled_cnt,
+                    "active_tx_count": None,
+                    "excluded_tx_count": None,
+                    "active_total_amount": None,
+                    "active_tax_rules": h_data.get("active_tax_rules"),
+                    "max_transacted_at": None,
+                    "max_updated_at": None,
+                    "sha256": None,
+                    "legacy_api": True,
+                }
+            else:
+                resp.raise_for_status()
+    except Exception as exc:
+        return {
+            "mode": "pc_local",
+            "configured": True,
+            "reachable": False,
+            "in_sync": False,
+            "version_match": False,
+            "tx_count_match": False,
+            "amount_match": False,
+            "sha256_match": False,
+            "diff_reasons": [f"클라우드 연결 실패: {exc}"],
+            "local": local_fp,
+            "cloud": None,
+            "cloud_url": validated_url,
+        }
+
+    assert remote_fp is not None
+    version_match = str(local_fp.get("version")) == str(remote_fp.get("version"))
+    if legacy_fallback:
+        tx_count_match = int(local_fp["non_canceled_tx_count"]) == int(
+            remote_fp.get("non_canceled_tx_count") or 0
+        )
+        amount_match = False
+        sha256_match = False
+    else:
+        tx_count_match = int(local_fp["tx_count"]) == int(remote_fp.get("tx_count") or 0)
+        amount_match = int(local_fp["active_total_amount"]) == int(
+            remote_fp.get("active_total_amount") or 0
+        )
+        sha256_match = bool(local_fp.get("sha256")) and (
+            local_fp.get("sha256") == remote_fp.get("sha256")
+        )
+
+    diff_reasons: List[str] = []
+    if not version_match:
+        diff_reasons.append(
+            f"프로그램 버전 불일치 (PC v{local_fp['version']} vs 클라우드 v{remote_fp.get('version')})"
+        )
+    if not tx_count_match:
+        c_cnt = remote_fp.get("tx_count")
+        diff_reasons.append(
+            f"원장 전표 건수 차이 (PC {local_fp['tx_count']:,}건 vs 클라우드 {int(c_cnt or 0):,}건)"
+        )
+    elif not legacy_fallback and not amount_match:
+        diff_reasons.append(
+            f"경비 합계 차이 (PC {local_fp['active_total_amount']:,}원 vs "
+            f"클라우드 {int(remote_fp.get('active_total_amount') or 0):,}원)"
+        )
+    elif (
+        not legacy_fallback
+        and not sha256_match
+        and local_fp.get("max_updated_at") != remote_fp.get("max_updated_at")
+    ):
+        diff_reasons.append("전표 분류·적요 수정 시각 차이 감지")
+
+    in_sync = bool(
+        version_match
+        and tx_count_match
+        and (not legacy_fallback)
+        and amount_match
+        and (
+            sha256_match
+            or local_fp.get("max_updated_at") == remote_fp.get("max_updated_at")
+        )
+    )
+    return {
+        "mode": "pc_local",
+        "configured": True,
+        "reachable": True,
+        "in_sync": in_sync,
+        "version_match": version_match,
+        "tx_count_match": tx_count_match,
+        "amount_match": amount_match,
+        "sha256_match": sha256_match,
+        "legacy_cloud_api": legacy_fallback,
+        "diff_reasons": diff_reasons,
+        "local": local_fp,
+        "cloud": remote_fp,
+        "cloud_url": validated_url,
+    }
+
+
+def push_local_snapshot_to_cloud(
+    cloud_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    sync_configs: bool = True,
+    db_path: Optional[str] = None,
+    archive_dir: Optional[Path] = None,
+    transport: Optional[httpx.BaseTransport] = None,
+) -> Dict[str, Any]:
+    """Push consistent local PC SQLite snapshot + runtime configs to live Cloud Run service."""
+    validated_url = validate_cloud_base_url(cloud_url)
+    auth_key = api_key if api_key is not None else settings.api_key
+    headers = {"X-API-Key": auth_key} if auth_key else {}
+
+    snapshot_bytes = export_consistent_sqlite_bytes(db_path=db_path)
+    sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
+    configs_payload = read_local_runtime_configs_dict(archive_dir=archive_dir) if sync_configs else {}
+
+    payload = {
+        "sqlite_base64": base64.b64encode(snapshot_bytes).decode("ascii"),
+        "sha256": sha256_hex,
+        "configs": configs_payload,
+        "persist_to_storage": True,
+        "create_safety_backup": True,
+    }
+
+    with httpx.Client(timeout=45.0, transport=transport) as client:
+        resp = client.post(
+            f"{validated_url}/api/v1/cloud/sync/apply-snapshot",
+            json=payload,
+            headers=headers,
+        )
+        if resp.status_code == 404:
+            raise RuntimeError(
+                "클라우드 서버가 구버전(v1.5.0 이하)이어서 실시간 동기화 API가 없습니다. "
+                "먼저 scripts/deploy_cloudrun.ps1로 클라우드 버전을 최신화해 주세요."
+            )
+        resp.raise_for_status()
+        remote_res = resp.json()
+
+    return {
+        "status": "pushed_to_cloud",
+        "cloud_url": validated_url,
+        "bytes_sent": len(snapshot_bytes),
+        "sha256": sha256_hex,
+        "synced_configs": sorted(configs_payload.keys()),
+        "cloud_response": remote_res,
+    }
+
+
+def pull_cloud_snapshot_to_local(
+    cloud_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    sync_configs: bool = True,
+    db_path: Optional[str] = None,
+    archive_dir: Optional[Path] = None,
+    transport: Optional[httpx.BaseTransport] = None,
+) -> Dict[str, Any]:
+    """Pull consistent SQLite snapshot from live Cloud Run service and apply locally after backup."""
+    validated_url = validate_cloud_base_url(cloud_url)
+    auth_key = api_key if api_key is not None else settings.api_key
+    headers = {"X-API-Key": auth_key} if auth_key else {}
+
+    with httpx.Client(timeout=45.0, transport=transport) as client:
+        resp = client.get(
+            f"{validated_url}/api/v1/cloud/sync/export-snapshot",
+            headers=headers,
+        )
+        if resp.status_code == 404:
+            raise RuntimeError(
+                "클라우드 서버가 구버전(v1.5.0 이하)이어서 스냅샷 내보내기 API가 없습니다. "
+                "먼저 scripts/deploy_cloudrun.ps1로 클라우드 버전을 최신화해 주세요."
+            )
+        resp.raise_for_status()
+        data = resp.json()
+
+    raw_b64 = str(data.get("sqlite_base64") or "")
+    snapshot_bytes = base64.b64decode(raw_b64)
+    expected_sha = data.get("sha256")
+    remote_configs = (data.get("configs") or {}) if sync_configs else None
+
+    applied = apply_sqlite_snapshot_bytes(
+        snapshot_bytes=snapshot_bytes,
+        expected_sha256=expected_sha,
+        configs=remote_configs,
+        db_path=db_path,
+        archive_dir=archive_dir,
+        persist_to_storage=False,
+        create_safety_backup=True,
+    )
+    return {
+        "status": "pulled_from_cloud",
+        "cloud_url": validated_url,
+        "cloud_version": data.get("version"),
+        "bytes_received": len(snapshot_bytes),
+        "local_result": applied,
     }

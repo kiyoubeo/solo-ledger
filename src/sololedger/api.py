@@ -28,7 +28,14 @@ from sololedger.bq_graph_exporter import (
     provision_bigquery_dataset_and_graph,
 )
 from sololedger.cloud_sync import (
+    apply_sqlite_snapshot_bytes,
     backup_sqlite_snapshot_to_storage,
+    export_consistent_sqlite_bytes,
+    get_cloud_sync_status,
+    get_local_ledger_fingerprint,
+    pull_cloud_snapshot_to_local,
+    push_local_snapshot_to_cloud,
+    read_local_runtime_configs_dict,
     resolve_archived_receipt_bytes,
     restore_sqlite_snapshot_from_storage,
     run_cloud_email_sync_job,
@@ -72,6 +79,8 @@ from sololedger.models import (
     BulkTransactionUpdateRequest,
     CloudEmailSyncJobRequest,
     CloudSnapshotBackupRequest,
+    CloudSyncActionRequest,
+    CloudSyncApplySnapshotRequest,
     HometaxCsvImportRequest,
     MerchantVerifyRequest,
     MobileLoginRequest,
@@ -294,6 +303,7 @@ async def add_private_network_access_header(request: Request, call_next):
                     "/api/v1/auth/login",
                     "/api/v1/cloud/jobs/snapshot-backup",
                     "/api/v1/cloud/jobs/email-sync",
+                    "/api/v1/cloud/sync/apply-snapshot",
                 )
             ):
                 try:
@@ -1533,6 +1543,132 @@ async def cloud_snapshot_backup_job_endpoint(
         store = get_storage_backend()
         backup_res["archive_keys_count"] = len(store.list_keys())
     return backup_res
+
+
+@app.get("/api/v1/cloud/sync/fingerprint")
+async def cloud_sync_fingerprint_endpoint(
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Return version, transaction counts, totals, and SHA-256 of this instance's ledger."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    return await asyncio.to_thread(get_local_ledger_fingerprint)
+
+
+@app.get("/api/v1/cloud/sync/status")
+async def cloud_sync_status_endpoint(
+    cloud_url: Optional[str] = Query(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Compare local PC version and ledger state against live Cloud Run instance."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    try:
+        return await asyncio.to_thread(get_cloud_sync_status, cloud_url=cloud_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/v1/cloud/sync/export-snapshot")
+async def cloud_sync_export_snapshot_endpoint(
+    include_configs: bool = Query(default=True),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Export a consistent SQLite hot backup (base64 + SHA-256) and runtime configs."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+
+    def _export() -> Dict[str, Any]:
+        snap_bytes = export_consistent_sqlite_bytes()
+        sha_hex = hashlib.sha256(snap_bytes).hexdigest()
+        cfgs = read_local_runtime_configs_dict() if include_configs else {}
+        fp = get_local_ledger_fingerprint()
+        return {
+            "version": __version__,
+            "sha256": sha_hex,
+            "size_bytes": len(snap_bytes),
+            "sqlite_base64": base64.b64encode(snap_bytes).decode("ascii"),
+            "configs": cfgs,
+            "fingerprint": fp,
+        }
+
+    return await asyncio.to_thread(_export)
+
+
+@app.post("/api/v1/cloud/sync/apply-snapshot")
+async def cloud_sync_apply_snapshot_endpoint(
+    request: CloudSyncApplySnapshotRequest,
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Validate and atomically apply an uploaded SQLite snapshot (+ GCS backup if active)."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    try:
+        raw_bytes = base64.b64decode(request.sqlite_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 SQLite payload: {exc}") from exc
+
+    try:
+        return await asyncio.to_thread(
+            apply_sqlite_snapshot_bytes,
+            snapshot_bytes=raw_bytes,
+            expected_sha256=request.sha256,
+            configs=request.configs,
+            persist_to_storage=request.persist_to_storage,
+            create_safety_backup=request.create_safety_backup,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/v1/cloud/sync/push")
+async def cloud_sync_push_endpoint(
+    request: CloudSyncActionRequest = Body(default_factory=CloudSyncActionRequest),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Push local PC ledger snapshot and runtime configs to Cloud Run + GCS."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    if settings.cloud_mode and not request.cloud_url:
+        raise HTTPException(
+            status_code=400,
+            detail="현재 서버가 이미 클라우드 모드입니다. PC 앱에서 실행해 주세요.",
+        )
+    try:
+        return await asyncio.to_thread(
+            push_local_snapshot_to_cloud,
+            cloud_url=request.cloud_url,
+            sync_configs=request.sync_configs,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"클라우드 동기화 전송 실패: {exc}") from exc
+
+
+@app.post("/api/v1/cloud/sync/pull")
+async def cloud_sync_pull_endpoint(
+    request: CloudSyncActionRequest = Body(default_factory=CloudSyncActionRequest),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Pull Cloud Run ledger snapshot to local PC (creates automatic local safety backup first)."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    if settings.cloud_mode and not request.cloud_url:
+        raise HTTPException(
+            status_code=400,
+            detail="현재 서버가 이미 클라우드 모드입니다. PC 앱에서 실행해 주세요.",
+        )
+    try:
+        return await asyncio.to_thread(
+            pull_cloud_snapshot_to_local,
+            cloud_url=request.cloud_url,
+            sync_configs=request.sync_configs,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"클라우드 원장 가져오기 실패: {exc}") from exc
 
 
 @app.post("/api/v1/system/backup-nas")

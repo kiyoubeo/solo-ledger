@@ -592,7 +592,44 @@ function Get-DeploymentStatusReport {
     $prodDbPath = Join-Path $RepoRoot "sololedger_prod.db"
     $prodDbExists = (Test-Path $prodDbPath)
     $prodDbKb = if ($prodDbExists) { [Math]::Round((Get-Item $prodDbPath).Length / 1KB, 1) } else { 0.0 }
-    $envExists = (Test-Path (Join-Path $RepoRoot ".env"))
+    $EnvFilePath = Join-Path $RepoRoot ".env"
+    $envExists = (Test-Path $EnvFilePath)
+
+    $cloudUrl = ""
+    $cloudApiKey = ""
+    if ($envExists) {
+        foreach ($ln in (Get-Content -Encoding UTF8 $EnvFilePath -ErrorAction SilentlyContinue)) {
+            $trimmed = $ln.Trim()
+            if (-not $trimmed -or $trimmed.StartsWith("#") -or -not $trimmed.Contains("=")) { continue }
+            $eqIdx = $trimmed.IndexOf("=")
+            $ek = $trimmed.Substring(0, $eqIdx).Trim()
+            $ev = $trimmed.Substring($eqIdx + 1).Trim().Trim('"').Trim("'")
+            if ($ek -eq "SOLOLEDGER_CLOUD_URL") { $cloudUrl = $ev.TrimEnd("/") }
+            elseif ($ek -eq "SOLOLEDGER_API_KEY") { $cloudApiKey = $ev }
+        }
+    }
+
+    $cloudStatus = "NOT_CONFIGURED"
+    $cloudLiveVersion = $null
+    if (-not [string]::IsNullOrWhiteSpace($cloudUrl)) {
+        $prevErr = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $hdrs = @{}
+            if ($cloudApiKey) { $hdrs["X-API-Key"] = $cloudApiKey }
+            $crHealth = Invoke-RestMethod -Uri "$cloudUrl/health" -Method Get -Headers $hdrs -TimeoutSec 5 -ErrorAction Stop
+            if ($crHealth -and $crHealth.version) {
+                $cloudLiveVersion = [string]$crHealth.version
+                $cloudStatus = if ($cloudLiveVersion -eq $codeVersion) { "FRESH" } else { "STALE" }
+            } else {
+                $cloudStatus = "UNREACHABLE"
+            }
+        } catch {
+            $cloudStatus = "UNREACHABLE"
+        } finally {
+            $ErrorActionPreference = $prevErr
+        }
+    }
 
     $runningAppPids = @(Get-Process -Name "SoloLedger" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.Id })
     $PidFile = Join-Path $LogsDir "server.pid"
@@ -667,6 +704,13 @@ function Get-DeploymentStatusReport {
             last_write  = $apkLastWrite
             stale_files = $staleApkFiles
         }
+        cloud_run = [ordered]@{
+            configured   = (-not [string]::IsNullOrWhiteSpace($cloudUrl))
+            url          = $cloudUrl
+            status       = $cloudStatus
+            live_version = $cloudLiveVersion
+            code_version = $codeVersion
+        }
         isolation = [ordered]@{
             dist_clean     = ($distPollution.Count -eq 0)
             polluted_files = $distPollution
@@ -716,6 +760,15 @@ function Invoke-DeployStatus([bool]$AsJson = $false) {
     Write-Host "Android APK (SoloLedger-mobile)   : $($rep.android_apk.status) ($($rep.android_apk.size_mb) MB, Built=$($rep.android_apk.last_write))" -ForegroundColor $apkColor
     if ($rep.android_apk.stale_files.Count -gt 0) {
         Write-Host "  -> Newer android files ($($rep.android_apk.stale_files.Count)): $(($rep.android_apk.stale_files | Select-Object -First 4) -join ', ')" -ForegroundColor DarkYellow
+    }
+
+    if ($rep.cloud_run.configured) {
+        $crColor = if ($rep.cloud_run.status -eq "FRESH") { "Green" } else { "Yellow" }
+        $crVerNote = if ($rep.cloud_run.live_version) { "live=v$($rep.cloud_run.live_version), code=v$($rep.cloud_run.code_version)" } else { "unreachable" }
+        Write-Host "Cloud Run ($($rep.cloud_run.url)) : $($rep.cloud_run.status) ($crVerNote)" -ForegroundColor $crColor
+        if ($rep.cloud_run.status -eq "STALE") {
+            Write-Host "  -> Action required: powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1 -SeedFromLocal" -ForegroundColor Yellow
+        }
     }
 
     $isoColor = if ($rep.isolation.dist_clean) { "Green" } else { "Red" }

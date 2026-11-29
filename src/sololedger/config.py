@@ -226,6 +226,10 @@ class Settings:
         return bool(os.getenv("K_SERVICE", "").strip())
 
     @property
+    def cloud_url(self) -> str:
+        return os.getenv("SOLOLEDGER_CLOUD_URL", "").strip().rstrip("/")
+
+    @property
     def gcs_bucket(self) -> str:
         return os.getenv("SOLOLEDGER_GCS_BUCKET", "").strip()
 

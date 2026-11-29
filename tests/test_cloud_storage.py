@@ -13,8 +13,12 @@ from sololedger.api import app
 from sololedger.archiver import DuplicateReceiptError
 from sololedger.cloud_sync import (
     LATEST_DB_OBJECT_KEY,
+    apply_sqlite_snapshot_bytes,
     backup_sqlite_snapshot_to_storage,
     build_nas_pull_sync_command,
+    get_cloud_sync_status,
+    pull_cloud_snapshot_to_local,
+    push_local_snapshot_to_cloud,
     resolve_archived_receipt_bytes,
     restore_sqlite_snapshot_from_storage,
 )
@@ -448,4 +452,192 @@ def test_runtime_configs_and_cold_start_receipt_and_apk_fallback(tmp_path, monke
         )
         assert r_sms.status_code == 200
         assert f"sololedger/{LATEST_DB_OBJECT_KEY}" in gcs_objects
+
+
+def test_pc_cloud_bidirectional_sync_and_legacy_fallback(tmp_path, monkeypatch):
+    pc_db = tmp_path / "pc_prod.db"
+    pc_archive = tmp_path / "pc_archive"
+    pc_archive.mkdir(parents=True, exist_ok=True)
+    (pc_archive / "corp_card_policy.json").write_text(
+        '{"corp_only_mode": true, "registered_corp_cards": [{"card_last4": "3081"}]}',
+        encoding="utf-8",
+    )
+    init_db(str(pc_db))
+    pconn = get_connection(str(pc_db))
+    pcur = pconn.cursor()
+    pcur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, transacted_at, raw_merchant_name,
+            total_amount, supply_value, vat_amount,
+            account_code, account_name, vat_deduction_type
+        ) VALUES
+        (
+            '3081', '2026-11-28 09:00:00', '카카오모빌리티 택시',
+            14300, 13000, 1300, '812', '여비교통비', 'NON_DEDUCTIBLE'
+        ),
+        (
+            '3081', '2026-11-29 11:00:00', '스타벅스 강남점',
+            6600, 6000, 600, '811', '복리후생비', 'DEDUCTIBLE'
+        )
+        """
+    )
+    pconn.commit()
+    pconn.close()
+
+    # 1. Legacy v1.5.0 Cloud Run fallback (404 on /fingerprint -> falls back to /health + /summary)
+    def _legacy_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/cloud/sync/fingerprint":
+            return httpx.Response(404, json={"detail": "Not Found"})
+        if path == "/health":
+            return httpx.Response(200, json={"status": "ok", "version": "1.5.0", "active_tax_rules": 4})
+        if path == "/api/v1/dashboard/summary":
+            return httpx.Response(200, json={"monthly_periods": [{"ym": "202611", "tx_count": 1}]})
+        return httpx.Response(404)
+
+    legacy_status = get_cloud_sync_status(
+        cloud_url="https://mock-cloud.run.app",
+        api_key="sync-key",
+        db_path=str(pc_db),
+        archive_dir=pc_archive,
+        transport=httpx.MockTransport(_legacy_handler),
+    )
+    assert legacy_status["reachable"] is True
+    assert legacy_status["legacy_cloud_api"] is True
+    assert legacy_status["version_match"] is False
+    assert legacy_status["tx_count_match"] is False
+    assert legacy_status["in_sync"] is False
+    assert len(legacy_status["diff_reasons"]) >= 2
+
+    # 2. Modern Cloud Run instance backed by mock GCS + FastAPI TestClient bridge
+    cloud_db = tmp_path / "cloud_tmp" / "sololedger_prod.db"
+    cloud_db.parent.mkdir(parents=True, exist_ok=True)
+    cloud_archive = tmp_path / "cloud_tmp" / "archive"
+    init_db(str(cloud_db))
+
+    gcs_objects: Dict[str, bytes] = {}
+    gcs_store = GcsStorageBackend(
+        bucket="sync-bucket",
+        prefix="sololedger",
+        access_token="sync-gcs-token",
+        write_through_local=False,
+        transport=_build_mock_gcs_transport(gcs_objects, expected_bucket="sync-bucket"),
+    )
+
+    monkeypatch.setenv("SOLOLEDGER_DB_PATH", str(cloud_db))
+    monkeypatch.setenv("SOLOLEDGER_ARCHIVE_DIR", str(cloud_archive))
+    monkeypatch.setenv("SOLOLEDGER_API_KEY", "sync-key")
+    monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "true")
+    monkeypatch.setenv("SOLOLEDGER_STORAGE_BACKEND", "gcs")
+    monkeypatch.setenv("SOLOLEDGER_GCS_BUCKET", "sync-bucket")
+    monkeypatch.setattr("sololedger.cloud_sync.get_storage_backend", lambda: gcs_store)
+    monkeypatch.setattr("sololedger.api.get_storage_backend", lambda: gcs_store)
+
+    with TestClient(app) as cloud_client:
+        # Auth & corruption guards on cloud sync endpoints
+        assert cloud_client.get("/api/v1/cloud/sync/fingerprint").status_code == 401
+        bad_apply = cloud_client.post(
+            "/api/v1/cloud/sync/apply-snapshot",
+            json={"sqlite_base64": "bm90LWEtc3FsaXRlLWRiLWF0LWFsbA=="},
+            headers={"X-API-Key": "sync-key"},
+        )
+        assert bad_apply.status_code == 400
+
+        dash_res = cloud_client.get("/dashboard", headers={"X-API-Key": "sync-key"})
+        assert dash_res.status_code == 200
+        assert "cloud-sync-badge" in dash_res.text
+        assert "cloud-sync-modal-backdrop" in dash_res.text
+
+        def _bridge_handler(req: httpx.Request) -> httpx.Response:
+            raw_resp = cloud_client.request(
+                method=req.method,
+                url=str(req.url.raw_path, "ascii"),
+                content=req.content,
+                headers=dict(req.headers),
+            )
+            return httpx.Response(
+                status_code=raw_resp.status_code,
+                headers=dict(raw_resp.headers),
+                content=raw_resp.content,
+            )
+
+        bridge_transport = httpx.MockTransport(_bridge_handler)
+
+        # Before push: version matches, tx_count differs (2 vs 0)
+        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "false")
+        pre_status = get_cloud_sync_status(
+            cloud_url="https://live-cloud.run.app",
+            api_key="sync-key",
+            db_path=str(pc_db),
+            archive_dir=pc_archive,
+            transport=bridge_transport,
+        )
+        assert pre_status["version_match"] is True
+        assert pre_status["tx_count_match"] is False
+        assert pre_status["in_sync"] is False
+
+        # Push PC -> Cloud (Cloud Run active /tmp DB + GCS snapshot updated simultaneously)
+        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "true")
+        push_res = push_local_snapshot_to_cloud(
+            cloud_url="https://live-cloud.run.app",
+            api_key="sync-key",
+            db_path=str(pc_db),
+            archive_dir=pc_archive,
+            transport=bridge_transport,
+        )
+        assert push_res["status"] == "pushed_to_cloud"
+        assert push_res["cloud_response"]["fingerprint"]["tx_count"] == 2
+        assert f"sololedger/{LATEST_DB_OBJECT_KEY}" in gcs_objects
+        assert "sololedger/configs/corp_card_policy.json" in gcs_objects
+
+        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "false")
+        post_status = get_cloud_sync_status(
+            cloud_url="https://live-cloud.run.app",
+            api_key="sync-key",
+            db_path=str(pc_db),
+            archive_dir=pc_archive,
+            transport=bridge_transport,
+        )
+        assert post_status["in_sync"] is True
+        assert post_status["tx_count_match"] is True
+        assert post_status["amount_match"] is True
+
+        # Add a new transaction on Cloud, then Pull Cloud -> PC (verifying safety backup)
+        cconn = get_connection(str(cloud_db))
+        cconn.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, transacted_at, raw_merchant_name,
+                total_amount, supply_value, vat_amount,
+                account_code, account_name, vat_deduction_type
+            ) VALUES (
+                '3081', '2026-11-29 14:30:00', '쿠팡 로켓배송',
+                33000, 30000, 3000, '830', '소모품비', 'DEDUCTIBLE'
+            )
+            """
+        )
+        cconn.commit()
+        cconn.close()
+
+        pull_res = pull_cloud_snapshot_to_local(
+            cloud_url="https://live-cloud.run.app",
+            api_key="sync-key",
+            db_path=str(pc_db),
+            archive_dir=pc_archive,
+            transport=bridge_transport,
+        )
+        assert pull_res["status"] == "pulled_from_cloud"
+        safety_bkp = pull_res["local_result"]["safety_backup_path"]
+        assert safety_bkp and "pre_sync_" in safety_bkp
+        assert pull_res["local_result"]["fingerprint"]["tx_count"] == 3
+
+        with pytest.raises(ValueError, match="SHA-256 mismatch"):
+            apply_sqlite_snapshot_bytes(
+                snapshot_bytes=gcs_objects[f"sololedger/{LATEST_DB_OBJECT_KEY}"],
+                expected_sha256="0" * 64,
+                db_path=str(pc_db),
+                archive_dir=pc_archive,
+                persist_to_storage=False,
+            )
 

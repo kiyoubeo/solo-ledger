@@ -491,7 +491,17 @@ if (-not $SkipScheduler) {
     Write-Host "[8/8] Skipping Cloud Scheduler setup." -ForegroundColor DarkGray
 }
 
-# Live HTTPS Verification
+# Live HTTPS Verification & Post-Deploy Atomic Snapshot Sync
+if ($SeedFromLocal) {
+    Write-Host "`n[Sync] Pushing consistent local SQLite snapshot to live Cloud Run revision..." -ForegroundColor Cyan
+    $PythonExeSync = Join-Path $RepoRoot ".venv\Scripts\python.exe"
+    $syncPy = "from sololedger.cloud_sync import push_local_snapshot_to_cloud; r = push_local_snapshot_to_cloud(cloud_url=r'$ServiceUrl', api_key=r'$apiKey'); print(r['cloud_response']['fingerprint']['tx_count'])"
+    $syncedTxCnt = (& $PythonExeSync -c $syncPy).Trim()
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "      -> Live container + GCS snapshot synchronized ($syncedTxCnt transactions)" -ForegroundColor Green
+    }
+}
+
 Write-Host "`n[Verify] Probing live Cloud Run service..." -ForegroundColor Yellow
 $probeHeaders = @{ "X-API-Key" = $apiKey }
 if (-not $isPublicInvoker) {

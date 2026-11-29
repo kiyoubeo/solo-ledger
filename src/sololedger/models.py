@@ -323,6 +323,38 @@ class CloudSnapshotBackupRequest(BaseModel):
     verify_archive_keys: bool = Field(default=True)
 
 
+class CloudSyncApplySnapshotRequest(BaseModel):
+    """Request payload for applying a consistent SQLite snapshot and runtime configs."""
+
+    sqlite_base64: str = Field(..., min_length=16, description="Base64-encoded SQLite database snapshot")
+    sha256: Optional[str] = Field(default=None, description="Optional SHA-256 hex digest for verification")
+    configs: Optional[Dict[str, str]] = Field(
+        default=None,
+        description="Optional runtime JSON config contents keyed by filename",
+    )
+    persist_to_storage: bool = Field(
+        default=True,
+        description="Also persist applied snapshot to GCS when running on GCS storage backend",
+    )
+    create_safety_backup: bool = Field(
+        default=True,
+        description="Save a local pre-sync SQLite backup before replacing active ledger",
+    )
+
+
+class CloudSyncActionRequest(BaseModel):
+    """Request payload for pushing local ledger to Cloud Run or pulling from Cloud Run."""
+
+    cloud_url: Optional[str] = Field(
+        default=None,
+        description="Optional Cloud Run base URL override (defaults to SOLOLEDGER_CLOUD_URL)",
+    )
+    sync_configs: bool = Field(
+        default=True,
+        description="Include corp_card_policy.json and email_watcher_config.json",
+    )
+
+
 class BigQueryGraphExportRequest(BaseModel):
     """Request payload for Phase 10 BigQuery Property Graph export and GQL analytics."""
 

@@ -28,6 +28,7 @@
   - `android/` 하위 소스·리소스·Gradle 설정을 수정한 경우 `.\android\gradlew.bat -p android assembleDebug` 빌드 후 생성된 APK를 `dist/SoloLedger-mobile.apk`로 복사하여 `/download/apk` 배포 엔드포인트와 동기화합니다.
 - **컨테이너 및 Cloud Run 매니페스트 (`Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml`, `scripts/deploy_cloudrun.ps1`)**:
   - 의존성(`pyproject.toml`), 필수 정적 파일, 환경변수, 포트(`8000`), 스케줄러/헬스체크 경로 변경 시 배포 매니페스트 및 Cloud Run 배포 스크립트를 함께 갱신합니다.
+  - `.env`에 `SOLOLEDGER_CLOUD_URL`이 연결되어 운영 중인 경우 런타임 버전업 시 `powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1`을 실행해 PC 버전과 Cloud Run 서비스 버전(`GET /health`)을 동일하게 유지합니다.
 
 ## 3. 실행 중 배포 프로세스 및 백그라운드 서버 동기화
 

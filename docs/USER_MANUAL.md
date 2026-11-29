@@ -191,3 +191,6 @@ SoloLedger 세무 엔진이 자동 분류하는 1인 법인 핵심 계정과목 
    - `archive/exports/`: 세무사에게 바로 전달할 월별 `SoloLedger_기장원장_YYYYMM.csv` 및 `SoloLedger_세무증빙_YYYYMM.zip`
 2. **추후 중고 노트북 / 미니 PC를 24시간 무인 서버로 세팅할 때**:
    - 상세 절차는 [docs/SERVER_SETUP_GUIDE.md](./SERVER_SETUP_GUIDE.md)에 정리되어 있으며, 새 노트북에서 `scripts/server_service.ps1 configure-power` 및 `scripts/server_service.ps1 install` 두 줄만 실행하면 부팅 시 자동 실행과 매일 새벽 2시 NAS 자동 백업이 등록됩니다.
+3. **PC 버전 ↔ Google Cloud Run 원장·버전 동기화**:
+   - 대시보드 상단 **`☁️ PC·클라우드 동기화`** 버튼(또는 헤더 상태 배지)을 클릭하면 PC 버전과 Cloud Run 클라우드 버전의 소프트웨어 버전·전표 건수·인정경비 합계를 실시간으로 비교할 수 있습니다.
+   - PC에서 전표 업로드·분류를 마친 뒤 **`[⬆️ PC 원장 → 클라우드 반영]`**을 클릭하면 Cloud Run 컨테이너와 GCS 백업(`sololedger_prod_latest.db`)이 동시에 갱신되며, 프로그램 코드 버전 자체가 업데이트된 경우 `powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1 -SeedFromLocal`로 클라우드 이미지를 최신화합니다.

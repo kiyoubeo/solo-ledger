@@ -106,3 +106,4 @@
 | 2026-11-29 | deploy/cloudrun.yaml, logs/last_verification.json, logs/verification_history.jsonl, pyproject.toml (+4 files) | [feat] 카드 전표·명세서 다중 파일 일괄 업로드 및 로딩 차단·완료 알림 팝업 추가 |
 | 2026-11-29 | .agents/rules/deployment-policy.md, .agents/rules/harness-policy.md, .agents/scripts/stop_guard.ps1, .agents/skills/sololedger-harness/SKILL.md (+22 files) | [fix] 대중교통·택시·교통카드 여비교통비(812) 자동 분류 보강 및 카드사 후불정산 중복 병합 |
 | 2026-11-29 | logs/last_verification.json, logs/verification_history.jsonl | [feat] 배포프로그램 자동 ZIP 압축 패키징(package_release.ps1, 클린/풀마이그레이션 2종)·PID 격리 빌드 가드 및 여비교통비(812) 세무분류 반영 |
+| 2026-11-29 | .agents/rules/deployment-policy.md, AGENTS.md, android/app/build.gradle.kts, deploy/cloudrun.yaml (+16 files) | [feat] PC·클라우드 실시간 버전·원장 양방향 동기화(v1.5.4) 구현 및 Cloud Run·모바일 배포 일괄 최신화 |

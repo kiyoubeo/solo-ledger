@@ -1914,6 +1914,10 @@ def render_dashboard_html(
         <h1>SoloLedger 경비·세무증빙 대시보드 (v{__version__})
           {env_badge_html}
           {corp_mode_badge_html}
+          <span id="cloud-sync-badge" class="badge env no-print"
+                style="background:#e0f2fe; color:#0369a1; cursor:pointer;"
+                title="클릭하여 PC·클라우드 버전 및 원장 동기화 상태를 확인합니다"
+                onclick="openCloudSyncModal()">☁️ 클라우드 상태 확인 중...</span>
         </h1>
         <div class="header-meta">
           귀속 연도: <strong>{summary['year']}년</strong>
@@ -1950,6 +1954,9 @@ def render_dashboard_html(
                 onclick="openGraphAuditModal()">🕸️ 세무감사·지식그래프</button>
         <button onclick="exportTaxPack('{summary['year_month']}')">
           세무사 제출용 ZIP+CSV 생성
+        </button>
+        <button style="background:#0369a1;" onclick="openCloudSyncModal()">
+          ☁️ PC·클라우드 동기화
         </button>
         <button class="secondary" onclick="backupToNas()">NAS(Z:\\) 백업 동기화</button>
         <button class="secondary" onclick="window.open('/manual', '_blank')">
@@ -2789,6 +2796,53 @@ def render_dashboard_html(
         </div>
         <div id="bq-graph-results" style="margin-top:8px; font-size:12px; color:#334155;">
           스냅샷 백업 결과 및 다년도 BigQuery 지식그래프 분석 요약이 표시됩니다.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="cloud-sync-modal-backdrop" class="modal-backdrop no-print" onclick="onCloudSyncBackdropClick(event)">
+    <div class="modal-card" style="max-width:740px;">
+      <div class="modal-header">
+        <strong>☁️ PC 버전 ↔ 클라우드(Cloud Run) 버전 · 원장 동기화</strong>
+        <button class="secondary" onclick="closeCloudSyncModal()">✕ 닫기</button>
+      </div>
+      <div id="cloud-sync-summary-banner" class="slip-box"
+           style="background:#f8fafc; border-color:#cbd5e1; margin-bottom:12px; font-size:13px;">
+        클라우드 서버 상태를 조회하는 중입니다...
+      </div>
+      <div class="slip-box" style="margin-bottom:12px;">
+        <table style="width:100%; font-size:13px;">
+          <thead>
+            <tr>
+              <th>비교 항목</th>
+              <th>💻 현재 서버 (PC)</th>
+              <th>☁️ 클라우드 (Cloud Run)</th>
+              <th>일치 상태</th>
+            </tr>
+          </thead>
+          <tbody id="cloud-sync-compare-tbody">
+            <tr><td colspan="4" class="empty">비교 데이터를 불러오는 중...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="cloud-sync-actions-box" class="slip-box" style="background:#eff6ff; border-color:#93c5fd;">
+        <div style="font-weight:800; color:#1e3a8a; margin-bottom:8px;">
+          🔄 원장 데이터 즉시 동기화 (Cloud Run 컨테이너 + GCS 백업 동시 반영)
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <button id="btn-cloud-push" style="background:#0284c7; font-weight:700;"
+                  onclick="pushLedgerToCloud()">⬆️ PC 원장 → 클라우드 반영</button>
+          <button id="btn-cloud-pull" class="secondary" style="font-weight:700;"
+                  onclick="pullLedgerFromCloud()">⬇️ 클라우드 원장 → PC 가져오기 (자동백업 후)</button>
+          <button class="secondary" onclick="loadCloudSyncStatus()">🔄 상태 새로고침</button>
+          <a id="cloud-dashboard-open-link" href="#" target="_blank" rel="noopener"
+             style="display:none; margin-left:auto; font-size:12.5px; font-weight:700; color:#1d4ed8;">
+            🌐 클라우드 대시보드 열기 ↗
+          </a>
+        </div>
+        <div id="cloud-sync-action-result" style="margin-top:8px; font-size:12.5px; color:#334155;">
+          PC에서 전표 업로드·분류를 마친 뒤 [PC 원장 → 클라우드 반영]을 누르면 재배포 없이 즉시 동일해집니다.
         </div>
       </div>
     </div>
@@ -6228,6 +6282,221 @@ def render_dashboard_html(
         if (outEl) outEl.textContent = '요청 실패: ' + err;
       }}
     }}
+
+    function openCloudSyncModal() {{
+      const bd = document.getElementById('cloud-sync-modal-backdrop');
+      if (bd) bd.classList.add('open');
+      loadCloudSyncStatus();
+    }}
+
+    function closeCloudSyncModal() {{
+      const bd = document.getElementById('cloud-sync-modal-backdrop');
+      if (bd) bd.classList.remove('open');
+    }}
+
+    function onCloudSyncBackdropClick(ev) {{
+      if (ev.target && ev.target.id === 'cloud-sync-modal-backdrop') {{
+        closeCloudSyncModal();
+      }}
+    }}
+
+    function _applyCloudBadgeState(data) {{
+      const badge = document.getElementById('cloud-sync-badge');
+      if (!badge || !data) return;
+      if (data.mode === 'cloud_instance') {{
+        const ver = (data.local && data.local.version) ? data.local.version : '';
+        badge.style.background = '#dcfce7';
+        badge.style.color = '#166534';
+        badge.textContent = '☁️ 클라우드 운영 서버 (v' + ver + ')';
+        return;
+      }}
+      if (!data.configured) {{
+        badge.style.background = '#f1f5f9';
+        badge.style.color = '#475569';
+        badge.textContent = '☁️ 클라우드 미연결';
+        return;
+      }}
+      if (!data.reachable) {{
+        badge.style.background = '#fee2e2';
+        badge.style.color = '#991b1b';
+        badge.textContent = '⚠️ 클라우드 응답 없음';
+        return;
+      }}
+      if (data.in_sync) {{
+        const cver = (data.cloud && data.cloud.version) ? data.cloud.version : '';
+        badge.style.background = '#dcfce7';
+        badge.style.color = '#166534';
+        badge.textContent = '☁️ PC·클라우드 일치 (v' + cver + ')';
+      }} else {{
+        badge.style.background = '#fef3c7';
+        badge.style.color = '#92400e';
+        badge.textContent = '⚠️ PC·클라우드 차이 감지 (동기화 필요)';
+      }}
+    }}
+
+    async function loadCloudSyncStatus() {{
+      const banner = document.getElementById('cloud-sync-summary-banner');
+      const tbody = document.getElementById('cloud-sync-compare-tbody');
+      const openLink = document.getElementById('cloud-dashboard-open-link');
+      const pushBtn = document.getElementById('btn-cloud-push');
+      const pullBtn = document.getElementById('btn-cloud-pull');
+      try {{
+        const res = await fetch('/api/v1/cloud/sync/status', {{ headers: API_HEADERS }});
+        if (!res.ok) return;
+        const d = await res.json();
+        _applyCloudBadgeState(d);
+
+        if (openLink) {{
+          if (d.cloud_url) {{
+            openLink.href = d.cloud_url + '/dashboard';
+            openLink.style.display = 'inline';
+          }} else {{
+            openLink.style.display = 'none';
+          }}
+        }}
+
+        const loc = d.local || {{}};
+        const cld = d.cloud || {{}};
+        if (d.mode === 'cloud_instance') {{
+          if (pushBtn) pushBtn.disabled = true;
+          if (pullBtn) pullBtn.disabled = true;
+          if (banner) {{
+            banner.style.background = '#f0fdf4';
+            banner.style.borderColor = '#86efac';
+            banner.innerHTML = '<strong>☁️ 현재 접속 화면이 Cloud Run 클라우드 서버입니다.</strong> '
+              + '(버전: <code>v' + escHtml(loc.version || '-') + '</code> · 전표 '
+              + Number(loc.tx_count || 0).toLocaleString() + '건)';
+          }}
+        }} else if (!d.configured || !d.reachable) {{
+          if (banner) {{
+            banner.style.background = '#fef2f2';
+            banner.style.borderColor = '#fca5a5';
+            banner.innerHTML = '<strong>⚠️ 클라우드 연결 확인 필요:</strong> '
+              + escHtml((d.diff_reasons || []).join(' / ') || '연결 불가');
+          }}
+        }} else if (d.in_sync) {{
+          if (banner) {{
+            banner.style.background = '#f0fdf4';
+            banner.style.borderColor = '#86efac';
+            banner.innerHTML = '<strong>✅ PC 버전과 클라우드 버전·원장 데이터가 모두 일치합니다.</strong> '
+              + '(<code>' + escHtml(d.cloud_url || '') + '</code>)';
+          }}
+        }} else {{
+          if (banner) {{
+            banner.style.background = '#fffbeb';
+            banner.style.borderColor = '#fcd34d';
+            const reasons = Array.isArray(d.diff_reasons) ? d.diff_reasons : [];
+            banner.innerHTML = '<strong>⚠️ PC와 클라우드 간 차이가 감지되었습니다:</strong><br/>'
+              + reasons.map((r) => '• ' + escHtml(r)).join('<br/>');
+          }}
+        }}
+
+        if (tbody) {{
+          const fmtAmt = (v) => (v === null || v === undefined)
+            ? '<span style="color:#94a3b8;">(구버전 API)</span>'
+            : (Number(v).toLocaleString() + '원');
+          const fmtCnt = (v) => (v === null || v === undefined)
+            ? '-'
+            : (Number(v).toLocaleString() + '건');
+          const okTag = (ok) => ok
+            ? '<span style="color:#166534; font-weight:700;">✅ 일치</span>'
+            : '<span style="color:#b45309; font-weight:700;">⚠️ 다름</span>';
+          tbody.innerHTML = ''
+            + '<tr><td><strong>프로그램 버전</strong></td>'
+            + '<td><code>v' + escHtml(loc.version || '-') + '</code></td>'
+            + '<td><code>' + (cld.version ? ('v' + escHtml(cld.version)) : '-') + '</code></td>'
+            + '<td>' + okTag(Boolean(d.version_match)) + '</td></tr>'
+            + '<tr><td><strong>전체 전표 건수</strong></td>'
+            + '<td>' + fmtCnt(loc.tx_count) + ' (경비제외 ' + Number(loc.excluded_tx_count || 0) + '건)</td>'
+            + '<td>' + fmtCnt(cld.tx_count) + '</td>'
+            + '<td>' + okTag(Boolean(d.tx_count_match)) + '</td></tr>'
+            + '<tr><td><strong>인정 경비 합계</strong></td>'
+            + '<td>' + fmtAmt(loc.active_total_amount) + '</td>'
+            + '<td>' + fmtAmt(cld.active_total_amount) + '</td>'
+            + '<td>' + okTag(Boolean(d.amount_match)) + '</td></tr>'
+            + '<tr><td><strong>활성 세무규칙 / 최종수정</strong></td>'
+            + '<td>' + Number(loc.active_tax_rules || 0) + '개 / ' + escHtml(loc.max_updated_at || '-') + '</td>'
+            + '<td>' + Number(cld.active_tax_rules || 0) + '개 / ' + escHtml(cld.max_updated_at || '-') + '</td>'
+            + '<td>' + okTag(Boolean(d.in_sync)) + '</td></tr>';
+        }}
+      }} catch (err) {{
+        if (banner) banner.textContent = '상태 조회 오류: ' + err;
+      }}
+    }}
+
+    async function pushLedgerToCloud() {{
+      const pushMsg = '현재 PC 원장(전표 및 법인카드·이메일 설정)을 '
+        + '클라우드(Cloud Run + GCS)에 즉시 반영하시겠습니까?';
+      if (!confirm(pushMsg)) return;
+      const outEl = document.getElementById('cloud-sync-action-result');
+      const btn = document.getElementById('btn-cloud-push');
+      if (btn) btn.disabled = true;
+      if (outEl) outEl.innerHTML = '⏳ PC 원장 스냅샷을 클라우드 서버 및 GCS 백업에 전송 중입니다...';
+      try {{
+        const res = await fetch('/api/v1/cloud/sync/push', {{
+          method: 'POST',
+          headers: API_HEADERS,
+          body: JSON.stringify({{ sync_configs: true }})
+        }});
+        const d = await res.json();
+        if (!res.ok) {{
+          if (outEl) {{
+            outEl.innerHTML = '<span style="color:#b91c1c; font-weight:700;">❌ 동기화 실패: '
+              + escHtml(d.detail || res.statusText) + '</span>';
+          }}
+          return;
+        }}
+        const rfp = (d.cloud_response && d.cloud_response.fingerprint) || {{}};
+        if (outEl) {{
+          outEl.innerHTML = '<span style="color:#166534; font-weight:700;">✅ 클라우드 반영 완료!</span> '
+            + '(전송 크기: ' + Math.round(Number(d.bytes_sent || 0) / 1024) + ' KB · '
+            + '클라우드 전표: ' + Number(rfp.tx_count || 0).toLocaleString() + '건)';
+        }}
+        await loadCloudSyncStatus();
+      }} catch (err) {{
+        if (outEl) outEl.textContent = '요청 오류: ' + err;
+      }} finally {{
+        if (btn) btn.disabled = false;
+      }}
+    }}
+
+    async function pullLedgerFromCloud() {{
+      const pullMsg = '클라우드 원장을 현재 PC로 가져오시겠습니까? '
+        + '(기존 PC 원장은 archive/backups/ 폴더에 자동 백업됩니다)';
+      if (!confirm(pullMsg)) return;
+      const outEl = document.getElementById('cloud-sync-action-result');
+      const btn = document.getElementById('btn-cloud-pull');
+      if (btn) btn.disabled = true;
+      if (outEl) outEl.innerHTML = '⏳ 로컬 안전 백업 생성 후 클라우드 원장을 가져오는 중입니다...';
+      try {{
+        const res = await fetch('/api/v1/cloud/sync/pull', {{
+          method: 'POST',
+          headers: API_HEADERS,
+          body: JSON.stringify({{ sync_configs: true }})
+        }});
+        const d = await res.json();
+        if (!res.ok) {{
+          if (outEl) {{
+            outEl.innerHTML = '<span style="color:#b91c1c; font-weight:700;">❌ 가져오기 실패: '
+              + escHtml(d.detail || res.statusText) + '</span>';
+          }}
+          return;
+        }}
+        if (outEl) {{
+          outEl.innerHTML = '<span style="color:#166534; font-weight:700;">'
+            + '✅ 클라우드 원장 가져오기 완료! 화면을 새로고침합니다...</span>';
+        }}
+        setTimeout(() => window.location.reload(), 800);
+      }} catch (err) {{
+        if (outEl) outEl.textContent = '요청 오류: ' + err;
+      }} finally {{
+        if (btn) btn.disabled = false;
+      }}
+    }}
+
+    window.addEventListener('DOMContentLoaded', () => {{
+      loadCloudSyncStatus();
+    }});
   </script>
 </body>
 </html>"""

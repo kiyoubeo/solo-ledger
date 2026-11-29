@@ -7,14 +7,14 @@
     "module_edge_count": 118,
     "cycle_count": 0,
     "untested_module_count": 0,
-    "route_count": 62,
+    "route_count": 68,
     "autowire_verified_count": 5,
     "sqlite_table_count": 5,
     "fk_edge_count": 3,
     "state_graph_node_count": 6,
     "bq_table_count": 9,
     "gql_query_count": 3,
-    "total_nodes": 131,
+    "total_nodes": 137,
     "total_edges": 205
   },
   "mermaid": "flowchart LR\n    MODS[\"SoloLedger Python Modules (30)\"]\n    WF[\"workflow_graph.py (StateGraph + Checkpointer)\"]\n    AUD[\"audit_graph.py (Parallel Fan-out/Join)\"]\n    BQ[\"bq_graph_exporter.py (BigQuery Property Graph)\"]\n    DB[\"SQLite Ledger (5 Tables)\"]\n    MODS --> WF\n    MODS --> AUD\n    MODS --> BQ\n    WF --> DB\n    AUD --> DB\n    R1[\"GET /api/v1/analytics/bigquery-status\"] -->|\"get_bigquery_connection_status\"| WF\n    R2[\"GET /api/v1/system/engineering-graph\"] -->|\"verify_engineering_graph\"| WF\n    R3[\"PATCH /api/v1/transactions/{tx_id}\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R4[\"POST /api/v1/analytics/bigquery-export\"] -->|\"export_ledger_graph_to_bigquery\"| WF\n    R5[\"POST /api/v1/analytics/bigquery-provision\"] -->|\"provision_bigquery_dataset_and_graph\"| WF\n    R6[\"POST /api/v1/audits/tax-pack/{year_month}\"] -->|\"run_pre_export_tax_audit\"| AUD\n    R7[\"POST /api/v1/exports/tax-pack\"] -->|\"run_pre_export_tax_audit\"| AUD\n    R8[\"POST /api/v1/receipts/upload\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R9[\"POST /api/v1/transactions/bulk-update\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R10[\"POST /api/v1/transactions/{tx_id}/statement\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R11[\"POST /api/v1/webhooks/push\"] -->|\"run_transaction_workflow\"| WF\n    R12[\"POST /api/v1/webhooks/sms\"] -->|\"run_transaction_workflow\"| WF\n    R13[\"POST /api/v1/webhooks/telegram\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R14[\"POST /api/v1/workflows/transactions/{tx_id}/resume\"] -->|\"resume_transaction_workflow\"| WF\n    R15[\"POST /api/v1/workflows/transactions/{tx_id}/run\"] -->|\"run_transaction_workflow\"| WF",
@@ -291,6 +291,21 @@
         "label": "GET /api/v1/analytics/vehicle-limit"
       },
       {
+        "id": "route:GET /api/v1/cloud/sync/export-snapshot",
+        "layer": "ROUTE",
+        "label": "GET /api/v1/cloud/sync/export-snapshot"
+      },
+      {
+        "id": "route:GET /api/v1/cloud/sync/fingerprint",
+        "layer": "ROUTE",
+        "label": "GET /api/v1/cloud/sync/fingerprint"
+      },
+      {
+        "id": "route:GET /api/v1/cloud/sync/status",
+        "layer": "ROUTE",
+        "label": "GET /api/v1/cloud/sync/status"
+      },
+      {
         "id": "route:GET /api/v1/dashboard/summary",
         "layer": "ROUTE",
         "label": "GET /api/v1/dashboard/summary"
@@ -424,6 +439,21 @@
         "id": "route:POST /api/v1/cloud/jobs/snapshot-backup",
         "layer": "ROUTE",
         "label": "POST /api/v1/cloud/jobs/snapshot-backup"
+      },
+      {
+        "id": "route:POST /api/v1/cloud/sync/apply-snapshot",
+        "layer": "ROUTE",
+        "label": "POST /api/v1/cloud/sync/apply-snapshot"
+      },
+      {
+        "id": "route:POST /api/v1/cloud/sync/pull",
+        "layer": "ROUTE",
+        "label": "POST /api/v1/cloud/sync/pull"
+      },
+      {
+        "id": "route:POST /api/v1/cloud/sync/push",
+        "layer": "ROUTE",
+        "label": "POST /api/v1/cloud/sync/push"
       },
       {
         "id": "route:POST /api/v1/exports/tax-pack",
@@ -1777,6 +1807,12 @@
       "GET /api/v1/dashboard/summary": [],
       "POST /api/v1/cloud/jobs/email-sync": [],
       "POST /api/v1/cloud/jobs/snapshot-backup": [],
+      "GET /api/v1/cloud/sync/fingerprint": [],
+      "GET /api/v1/cloud/sync/status": [],
+      "GET /api/v1/cloud/sync/export-snapshot": [],
+      "POST /api/v1/cloud/sync/apply-snapshot": [],
+      "POST /api/v1/cloud/sync/push": [],
+      "POST /api/v1/cloud/sync/pull": [],
       "POST /api/v1/system/backup-nas": [],
       "POST /api/v1/system/seed-demo": [],
       "POST /api/v1/system/reset-test": [],
