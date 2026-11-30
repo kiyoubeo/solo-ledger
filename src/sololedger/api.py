@@ -305,6 +305,9 @@ def _has_valid_auth(
         cookie_tok = req.cookies.get(SESSION_COOKIE_NAME)
         if cookie_tok and _verify_session_token(cookie_tok):
             return True
+        dl_tok = req.query_params.get("dl_token")
+        if dl_tok and _verify_session_token(dl_tok):
+            return True
     return False
 
 
@@ -1205,10 +1208,41 @@ async def list_tax_pack_history_endpoint(
         conn.close()
 
 
+def _build_export_download_response(
+    raw_bytes: bytes,
+    utf8_name: str,
+    ascii_name: str,
+    media_type: str,
+    dl_id: Optional[str] = None,
+) -> Response:
+    """Build HTTP attachment download response with optional JS progress/completion cookie."""
+    encoded_name = quote(utf8_name)
+    headers = {
+        "Content-Disposition": (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{encoded_name}"
+        ),
+        "Content-Length": str(len(raw_bytes)),
+        "Cache-Control": "no-store",
+    }
+    resp = Response(content=raw_bytes, media_type=media_type, headers=headers)
+    if dl_id and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", dl_id):
+        resp.set_cookie(
+            key=f"sl_dl_{dl_id}",
+            value=f"ok|{len(raw_bytes)}|{encoded_name}",
+            max_age=120,
+            path="/",
+            samesite="lax",
+            httponly=False,
+        )
+    return resp
+
+
 @app.get("/api/v1/exports/tax-pack/history/{export_id}/download")
 async def download_tax_pack_history_item_endpoint(
     export_id: int,
     file_type: str = Query(default="zip", description="zip, csv, or excluded_csv"),
+    dl_id: Optional[str] = Query(default=None),
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
@@ -1231,14 +1265,13 @@ async def download_tax_pack_history_item_endpoint(
     finally:
         conn.close()
 
-    encoded_name = quote(utf8_name)
-    headers = {
-        "Content-Disposition": (
-            f'attachment; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{encoded_name}"
-        )
-    }
-    return Response(content=raw_bytes, media_type=media_type, headers=headers)
+    return _build_export_download_response(
+        raw_bytes=raw_bytes,
+        utf8_name=utf8_name,
+        ascii_name=ascii_name,
+        media_type=media_type,
+        dl_id=dl_id,
+    )
 
 
 @app.get("/api/v1/exports/tax-pack/{year_month}/download")
@@ -1246,6 +1279,7 @@ async def download_tax_pack_zip_endpoint(
     year_month: str,
     force_reexport: bool = Query(default=False),
     auto_generate: bool = Query(default=True),
+    dl_id: Optional[str] = Query(default=None),
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
@@ -1293,14 +1327,13 @@ async def download_tax_pack_zip_endpoint(
     if raw_bytes is None:
         raise HTTPException(status_code=404, detail=f"Tax pack ZIP not found for {year_month}.")
 
-    encoded_name = quote(utf8_name)
-    headers = {
-        "Content-Disposition": (
-            f'attachment; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{encoded_name}"
-        )
-    }
-    return Response(content=raw_bytes, media_type=media_type, headers=headers)
+    return _build_export_download_response(
+        raw_bytes=raw_bytes,
+        utf8_name=utf8_name,
+        ascii_name=ascii_name,
+        media_type=media_type,
+        dl_id=dl_id,
+    )
 
 
 @app.get("/api/v1/exports/tax-pack/{year_month}/csv")
@@ -1308,6 +1341,7 @@ async def download_tax_pack_csv_endpoint(
     year_month: str,
     force_reexport: bool = Query(default=False),
     auto_generate: bool = Query(default=True),
+    dl_id: Optional[str] = Query(default=None),
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
@@ -1355,19 +1389,19 @@ async def download_tax_pack_csv_endpoint(
     if raw_bytes is None:
         raise HTTPException(status_code=404, detail=f"Tax pack CSV not found for {year_month}.")
 
-    encoded_name = quote(utf8_name)
-    headers = {
-        "Content-Disposition": (
-            f'attachment; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{encoded_name}"
-        )
-    }
-    return Response(content=raw_bytes, media_type=media_type, headers=headers)
+    return _build_export_download_response(
+        raw_bytes=raw_bytes,
+        utf8_name=utf8_name,
+        ascii_name=ascii_name,
+        media_type=media_type,
+        dl_id=dl_id,
+    )
 
 
 @app.get("/api/v1/exports/tax-pack/{year_month}/excluded-csv")
 async def download_tax_pack_excluded_csv_endpoint(
     year_month: str,
+    dl_id: Optional[str] = Query(default=None),
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
@@ -1391,14 +1425,13 @@ async def download_tax_pack_excluded_csv_endpoint(
     finally:
         conn.close()
 
-    encoded_name = quote(utf8_name)
-    headers = {
-        "Content-Disposition": (
-            f'attachment; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{encoded_name}"
-        )
-    }
-    return Response(content=raw_bytes, media_type=media_type, headers=headers)
+    return _build_export_download_response(
+        raw_bytes=raw_bytes,
+        utf8_name=utf8_name,
+        ascii_name=ascii_name,
+        media_type=media_type,
+        dl_id=dl_id,
+    )
 
 
 @app.get("/api/v1/transactions")
@@ -2580,6 +2613,7 @@ def _render_company_dashboard_response(
                 account_code=account_code,
                 quarter=quarter,
                 page_base_path=page_route,
+                download_token=_create_session_token(),
             )
             return HTMLResponse(content=html_doc)
         finally:

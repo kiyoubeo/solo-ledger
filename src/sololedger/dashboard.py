@@ -1255,6 +1255,7 @@ def render_dashboard_html(
     account_code: Optional[str] = None,
     quarter: Optional[str] = None,
     page_base_path: Optional[str] = None,
+    download_token: str = "",
 ) -> str:
     """Render server-side HTML5 management dashboard for SoloLedger."""
     summary = build_dashboard_summary(
@@ -3153,12 +3154,17 @@ def render_dashboard_html(
     </div>
   </div>
 
+  <iframe id="sl-download-iframe" name="sl-download-iframe" class="no-print"
+          title="파일 다운로드 프레임"
+          style="display:none; width:0; height:0; border:0;"></iframe>
+
   <script>
     const ACTIVE_COMPANY_ID = '{html.escape(active_cid)}';
     const ACTIVE_COMPANY_NAME = '{comp_name_esc}';
     const ACTIVE_ENTITY_LABEL = '{comp_entity_esc}';
     const DASHBOARD_BASE_PATH = '{html.escape(resolved_base_path)}';
     const IS_CLOUD_MAIN_MODE = {'true' if settings.cloud_mode else 'false'};
+    const DOWNLOAD_AUTH_TOKEN = '{html.escape(download_token)}';
     const API_HEADERS = {{
       'Content-Type': 'application/json',
       'X-API-Key': '{html.escape(settings.api_key)}',
@@ -4671,47 +4677,143 @@ def render_dashboard_html(
       }}
     }}
 
+    function buildAuthenticatedDownloadUrl(rawUrl, dlId) {{
+      let u = String(rawUrl || '').trim();
+      if (!u) return '';
+      if (!/[?&]company=/i.test(u)) {{
+        u += (u.includes('?') ? '&' : '?') + 'company=' + encodeURIComponent(ACTIVE_COMPANY_ID);
+      }}
+      if (DOWNLOAD_AUTH_TOKEN && !/[?&]dl_token=/i.test(u)) {{
+        u += (u.includes('?') ? '&' : '?') + 'dl_token=' + encodeURIComponent(DOWNLOAD_AUTH_TOKEN);
+      }}
+      if (dlId) {{
+        u += (u.includes('?') ? '&' : '?') + 'dl_id=' + encodeURIComponent(dlId);
+      }}
+      return u;
+    }}
+
+    function readAndClearDownloadCookie(dlId) {{
+      const key = 'sl_dl_' + dlId + '=';
+      const parts = String(document.cookie || '').split(';');
+      for (let i = 0; i < parts.length; i += 1) {{
+        const seg = parts[i].trim();
+        if (seg.startsWith(key)) {{
+          const rawVal = seg.slice(key.length);
+          document.cookie = 'sl_dl_' + dlId + '=; Path=/; Max-Age=0; SameSite=Lax';
+          return rawVal;
+        }}
+      }}
+      return null;
+    }}
+
     async function downloadTaxExportFile(url, fallbackFilename) {{
-      if (!url) return;
-      const dlHeaders = {{
-        'X-API-Key': API_HEADERS['X-API-Key'],
-        'X-SoloLedger-Company': ACTIVE_COMPANY_ID
+      if (!url || uploadModalState === 'loading') return;
+      const extraBox = document.getElementById('upload-extra-actions');
+      let preservedBtnsHtml = '';
+      if (uploadModalState === 'done' && extraBox && extraBox.innerHTML) {{
+        const tmpDiv = document.createElement('div');
+        tmpDiv.innerHTML = extraBox.innerHTML;
+        tmpDiv.querySelectorAll('.sl-direct-redownload-link').forEach(function(el) {{
+          el.remove();
+        }});
+        preservedBtnsHtml = tmpDiv.innerHTML.trim();
+      }}
+
+      const dlId = String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8);
+      const directUrl = buildAuthenticatedDownloadUrl(url, '');
+      const trackedUrl = buildAuthenticatedDownloadUrl(url, dlId);
+
+      let iframeErrorMsg = '';
+      const dlFrame = document.getElementById('sl-download-iframe');
+      const onFrameLoad = function() {{
+        try {{
+          const doc = dlFrame && (dlFrame.contentDocument || (dlFrame.contentWindow && dlFrame.contentWindow.document));
+          const bodyTxt = doc && doc.body ? String(doc.body.innerText || doc.body.textContent || '').trim() : '';
+          if (bodyTxt) {{
+            try {{
+              const parsed = JSON.parse(bodyTxt);
+              iframeErrorMsg = extractUploadErrorMessage(parsed, 400);
+            }} catch (e) {{
+              iframeErrorMsg = bodyTxt.slice(0, 200);
+            }}
+          }}
+        }} catch (e) {{}}
       }};
+      if (dlFrame) {{
+        dlFrame.addEventListener('load', onFrameLoad, {{ once: true }});
+      }}
+
+      // Trigger native browser download synchronously inside the active user click gesture
+      const a = document.createElement('a');
+      a.href = trackedUrl;
+      a.target = 'sl-download-iframe';
+      a.setAttribute('data-programmatic-download', '1');
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
       await runTrackedAction({{
         title: '⏳ 세무 제출 파일 다운로드 진행 중...',
-        stepLabel: (fallbackFilename || '파일') + ' 수신 중',
-        runFn: async function() {{
-          const res = await fetch(url, {{ headers: dlHeaders }});
-          if (!res.ok) {{
-            const errData = await res.json().catch(() => ({{}}));
-            throw new Error(extractUploadErrorMessage(errData, res.status));
-          }}
-          const blob = await res.blob();
-          let fileName = fallbackFilename || 'SoloLedger_export';
-          const disp = res.headers.get('Content-Disposition') || '';
-          const utf8Match = disp.match(/filename\\*=UTF-8''([^;]+)/i);
-          const plainMatch = disp.match(/filename="?([^";]+)"?/i);
-          if (utf8Match && utf8Match[1]) {{
-            try {{ fileName = decodeURIComponent(utf8Match[1]); }} catch (e) {{}}
-          }} else if (plainMatch && plainMatch[1]) {{
-            fileName = plainMatch[1];
-          }}
-          const blobUrl = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = blobUrl;
-          a.download = fileName;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          setTimeout(function() {{ URL.revokeObjectURL(blobUrl); }}, 5000);
-          return {{ fileName: fileName, sizeBytes: blob.size }};
+        stepLabel: (fallbackFilename || '세무 제출 파일') + ' 브라우저 저장 준비 및 수신 중',
+        runFn: function() {{
+          return new Promise(function(resolve, reject) {{
+            const startedAt = Date.now();
+            const timer = setInterval(function() {{
+              const cookieVal = readAndClearDownloadCookie(dlId);
+              if (cookieVal) {{
+                clearInterval(timer);
+                if (dlFrame) dlFrame.removeEventListener('load', onFrameLoad);
+                let decodedCookie = cookieVal;
+                if (
+                  decodedCookie.length >= 2
+                  && decodedCookie.startsWith('"')
+                  && decodedCookie.endsWith('"')
+                ) {{
+                  decodedCookie = decodedCookie.slice(1, -1);
+                }}
+                const segs = decodedCookie.split('|');
+                const sizeBytes = Number(segs[1] || 0);
+                let resolvedName = fallbackFilename || 'SoloLedger_export';
+                if (segs[2]) {{
+                  try {{ resolvedName = decodeURIComponent(segs[2]); }} catch (e) {{}}
+                }}
+                resolve({{ fileName: resolvedName, sizeBytes: sizeBytes, directUrl: directUrl }});
+                return;
+              }}
+              if (iframeErrorMsg) {{
+                clearInterval(timer);
+                reject(new Error(iframeErrorMsg));
+                return;
+              }}
+              if (Date.now() - startedAt > 45000) {{
+                clearInterval(timer);
+                if (dlFrame) dlFrame.removeEventListener('load', onFrameLoad);
+                resolve({{
+                  fileName: fallbackFilename || 'SoloLedger_export',
+                  sizeBytes: 0,
+                  directUrl: directUrl
+                }});
+              }}
+            }}, 100);
+          }});
         }},
         doneTitle: '✅ 파일 다운로드 완료',
-        doneSubtitle: '선택한 세무사 제출용 파일 다운로드가 완료되었습니다.',
+        doneSubtitle: '브라우저 다운로드(Downloads) 폴더로 파일 저장이 시작·완료되었습니다.',
         buildSummary: function(info) {{
-          const kb = Math.max(1, Math.round(Number(info.sizeBytes || 0) / 1024));
-          return '저장 파일명: <strong>' + escapeUploadHtml(info.fileName) + '</strong>'
-            + ' (' + kb.toLocaleString('ko-KR') + ' KB)';
+          const kb = Number(info.sizeBytes || 0) > 0
+            ? (' (' + Math.max(1, Math.round(Number(info.sizeBytes) / 1024)).toLocaleString('ko-KR') + ' KB)')
+            : '';
+          return '저장 파일명: <strong>' + escapeUploadHtml(info.fileName) + '</strong>' + kb;
+        }},
+        buildExtraActions: function(info) {{
+          const retryLink = '<a class="sl-direct-redownload-link" '
+            + 'href="' + escHtml(info.directUrl) + '" target="sl-download-iframe" '
+            + 'data-programmatic-download="1" '
+            + 'style="display:inline-flex; align-items:center; padding:6px 12px; border-radius:6px; '
+            + 'background:#e2e8f0; color:#0f172a; font-size:12px; font-weight:700; text-decoration:none;">'
+            + '📥 파일이 보이지 않으면 직접 다시 받기</a>';
+          return preservedBtnsHtml ? (preservedBtnsHtml + retryLink) : retryLink;
         }},
         onConfirm: null
       }});
@@ -6370,6 +6472,12 @@ def render_dashboard_html(
     }}, {{ capture: true, passive: true }});
 
     document.addEventListener('click', function(ev) {{
+      const allowDl = ev.target && ev.target.closest
+        ? ev.target.closest('[data-programmatic-download="1"]')
+        : null;
+      if (allowDl) {{
+        return;
+      }}
       if (uploadModalState === 'loading') {{
         ev.preventDefault();
         ev.stopPropagation();

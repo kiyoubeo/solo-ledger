@@ -1,6 +1,6 @@
 # SoloLedger 기능 검증 계획서 · 체크리스트 · 선택지 전수 테스트 및 회귀 방지 명세
 
-> **기준 버전**: `v1.6.0` (Phase 11)
+> **기준 버전**: `v1.6.1` (Phase 11)
 > **연동 검증기**: `src/sololedger/plan_verifier.py` (`verify_feature_verification_checklist`) · `scripts/harness.ps1 verify`
 > **적용 범위**: 세무사 제출용 ZIP·CSV 개별/이력 다운로드, 클라우드 본프로그램 & PC 디버깅 단방향 동기화, 법인('디자인도하다')·개인('이스케이프디') 분리 페이지 관리, 전 기능 진행사항·완료 메시지 표시, 선택지 전수 검증 및 기존 기능 비회귀 보장
 

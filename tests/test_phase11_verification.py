@@ -703,14 +703,14 @@ def test_all_dashboard_actions_expose_progress_and_completion_feedback() -> None
         ):
             fn_pos = html_text.find(f"function {tracked_fn}(")
             assert fn_pos != -1, f"Missing JS function: {tracked_fn}"
-            fn_window = html_text[fn_pos : fn_pos + 2800]
+            fn_window = html_text[fn_pos : fn_pos + 4500]
             assert "runTrackedAction(" in fn_window, (
                 f"{tracked_fn} must display progress & completion via runTrackedAction"
             )
 
 
 def test_headless_chromium_company_switch_progress_and_export_download(tmp_path: Path) -> None:
-    """Verify Headless Chromium execution of personal page ('이스케이프디'), progress lock, and export history UI."""
+    """Verify Headless Chromium writes actual .csv & .zip files to disk when clicking download buttons."""
     from sololedger.scraper_service import _CdpWebSocket, _find_local_chromium_executable
 
     browser_exe = _find_local_chromium_executable()
@@ -720,7 +720,9 @@ def test_headless_chromium_company_switch_progress_and_export_download(tmp_path:
     server_port = find_free_port("127.0.0.1")
     cdp_port = find_free_port("127.0.0.1")
     profile_dir = tmp_path / "cdp_phase11_profile"
+    download_dir = tmp_path / "browser_downloads"
     profile_dir.mkdir(parents=True, exist_ok=True)
+    download_dir.mkdir(parents=True, exist_ok=True)
 
     # Seed 1 transaction into personal ('이스케이프디') before opening browser
     with TestClient(app) as seed_client:
@@ -779,6 +781,11 @@ def test_headless_chromium_company_switch_progress_and_export_download(tmp_path:
         ws = _CdpWebSocket(ws_url, timeout=15.0)
         ws.call("Page.enable", msg_id=1)
         ws.call("Runtime.enable", msg_id=2)
+        ws.call(
+            "Browser.setDownloadBehavior",
+            {"behavior": "allow", "downloadPath": str(download_dir), "eventsEnabled": True},
+            msg_id=3,
+        )
 
         ready = False
         for seq in range(10, 40):
@@ -854,6 +861,78 @@ def test_headless_chromium_company_switch_progress_and_export_download(tmp_path:
         assert "ZIP 받기" in completed["historyRowsText"]
         assert "CSV 받기" in completed["historyRowsText"]
         assert "이스케이프디" in completed["historyRowsText"]
+
+        # 1. Click '기장원장 CSV 따로 다운로드' button RIGHT INSIDE the completion modal (#upload-extra-actions)
+        js_click_csv_in_popup = """
+        (() => {
+          const csvBtn = Array.from(document.querySelectorAll('#upload-extra-actions button'))
+            .find((b) => b.textContent.includes('기장원장 CSV'));
+          if (!csvBtn) return false;
+          csvBtn.click();
+          return true;
+        })()
+        """
+        clicked_csv = ws.call(
+            "Runtime.evaluate",
+            {"expression": js_click_csv_in_popup, "returnByValue": True},
+            msg_id=70,
+        )["result"]["result"]["value"]
+        assert clicked_csv is True
+
+        csv_files = []
+        dl_deadline = time.monotonic() + 8.0
+        while time.monotonic() < dl_deadline:
+            csv_files = [
+                f for f in download_dir.iterdir()
+                if f.is_file() and f.suffix.lower() == ".csv" and not f.name.endswith(".crdownload")
+            ]
+            if csv_files:
+                break
+            time.sleep(0.15)
+        assert len(csv_files) == 1, f"Expected downloaded CSV file on disk, found: {list(download_dir.iterdir())}"
+        assert "이스케이프디조명공방" in csv_files[0].read_bytes().decode("utf-8-sig")
+
+        # Wait until completion popup settles to 'done', dismiss it, and click 'ZIP 받기' from history table!
+        for seq in range(80, 105):
+            st = ws.call(
+                "Runtime.evaluate",
+                {"expression": "uploadModalState", "returnByValue": True},
+                msg_id=seq,
+            )["result"]["result"]["value"]
+            if st == "done":
+                break
+            time.sleep(0.15)
+
+        js_dismiss_and_click_history_zip = """
+        (() => {
+          confirmUploadStatusModal();
+          const zipBtn = Array.from(document.querySelectorAll('#tax-export-history-tbody button'))
+            .find((b) => b.textContent.includes('ZIP 받기'));
+          if (!zipBtn) return false;
+          zipBtn.click();
+          return true;
+        })()
+        """
+        clicked_zip = ws.call(
+            "Runtime.evaluate",
+            {"expression": js_dismiss_and_click_history_zip, "returnByValue": True},
+            msg_id=110,
+        )["result"]["result"]["value"]
+        assert clicked_zip is True
+
+        zip_files = []
+        dl_deadline2 = time.monotonic() + 8.0
+        while time.monotonic() < dl_deadline2:
+            zip_files = [
+                f for f in download_dir.iterdir()
+                if f.is_file() and f.suffix.lower() == ".zip" and not f.name.endswith(".crdownload")
+            ]
+            if zip_files:
+                break
+            time.sleep(0.15)
+        assert len(zip_files) == 1, f"Expected downloaded ZIP file on disk, found: {list(download_dir.iterdir())}"
+        with zipfile.ZipFile(zip_files[0], "r") as zf:
+            assert "SoloLedger_기장원장_202611.csv" in zf.namelist()
     finally:
         if ws is not None:
             ws.close()

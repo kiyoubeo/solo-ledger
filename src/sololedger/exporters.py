@@ -593,6 +593,31 @@ def list_tax_pack_export_history(
             export_id=None,
             has_excluded_csv=has_excl,
         )
+        ym_prefix = f"{ym[:4]}-{ym[4:6]}"
+        cursor.execute(
+            """
+            SELECT
+                COALESCE(SUM(CASE WHEN COALESCE(account_code, '') != '900' THEN 1 ELSE 0 END), 0) AS exp_cnt,
+                COALESCE(SUM(CASE WHEN COALESCE(account_code, '') = '900' THEN 1 ELSE 0 END), 0) AS exc_cnt,
+                COALESCE(SUM(CASE WHEN COALESCE(account_code, '') != '900' THEN supply_value ELSE 0 END), 0) AS sup_sum,
+                COALESCE(SUM(CASE WHEN COALESCE(account_code, '') != '900' THEN vat_amount ELSE 0 END), 0) AS vat_sum,
+                COALESCE(SUM(CASE WHEN COALESCE(account_code, '') != '900' THEN total_amount ELSE 0 END), 0) AS tot_sum,
+                COALESCE(
+                    SUM(
+                        CASE WHEN COALESCE(account_code, '') != '900'
+                             AND vat_deduction_type = 'DEDUCTIBLE'
+                        THEN vat_amount ELSE 0 END
+                    ),
+                    0
+                ) AS ded_vat_sum,
+                COALESCE(SUM(CASE WHEN COALESCE(account_code, '') = '900' THEN total_amount ELSE 0 END), 0) AS exc_sum
+            FROM card_transactions
+            WHERE reconcile_status != 'CANCELED'
+              AND substr(transacted_at, 1, 7) = ?
+            """,
+            (ym_prefix,),
+        )
+        leg_stats = dict(cursor.fetchone() or {})
         items.append(
             {
                 "export_id": None,
@@ -600,14 +625,14 @@ def list_tax_pack_export_history(
                 "year_month": ym,
                 "company_id": company_id,
                 "company_name": company_name,
-                "exported_count": 0,
-                "excluded_count": 0,
+                "exported_count": int(leg_stats.get("exp_cnt") or 0),
+                "excluded_count": int(leg_stats.get("exc_cnt") or 0),
                 "bundled_receipts_count": 0,
-                "total_supply_value": 0,
-                "total_vat_amount": 0,
-                "total_amount": 0,
-                "deductible_vat_amount": 0,
-                "excluded_amount": 0,
+                "total_supply_value": int(leg_stats.get("sup_sum") or 0),
+                "total_vat_amount": int(leg_stats.get("vat_sum") or 0),
+                "total_amount": int(leg_stats.get("tot_sum") or 0),
+                "deductible_vat_amount": int(leg_stats.get("ded_vat_sum") or 0),
+                "excluded_amount": int(leg_stats.get("exc_sum") or 0),
                 "csv_filename": csv_fn,
                 "zip_filename": zip_fn,
                 "excluded_csv_filename": excl_fn if has_excl else None,
@@ -672,12 +697,12 @@ def resolve_tax_export_file_bytes(
         if norm_type == "zip":
             primary_key = str(rec["history_zip_key"])
             fallback_key = f"exports/{rec['zip_filename']}"
-            utf8_name = f"SoloLedger_{comp_nm}_세무증빙_{ym}_#{export_id}.zip"
+            utf8_name = f"SoloLedger_{comp_nm}_세무증빙_{ym}_{export_id}회차.zip"
             ascii_name = f"SoloLedger_{company_id}_tax_pack_{ym}_run{export_id}.zip"
         elif norm_type == "csv":
             primary_key = str(rec["history_csv_key"])
             fallback_key = f"exports/{rec['csv_filename']}"
-            utf8_name = f"SoloLedger_{comp_nm}_기장원장_{ym}_#{export_id}.csv"
+            utf8_name = f"SoloLedger_{comp_nm}_기장원장_{ym}_{export_id}회차.csv"
             ascii_name = f"SoloLedger_{company_id}_ledger_{ym}_run{export_id}.csv"
         else:
             excl_fn = rec.get("excluded_csv_filename")
@@ -688,7 +713,7 @@ def resolve_tax_export_file_bytes(
                 )
             primary_key = str(hist_excl or f"exports/{excl_fn}")
             fallback_key = f"exports/{excl_fn}"
-            utf8_name = f"SoloLedger_{comp_nm}_경비제외_{ym}_#{export_id}.csv"
+            utf8_name = f"SoloLedger_{comp_nm}_경비제외_{ym}_{export_id}회차.csv"
             ascii_name = f"SoloLedger_{company_id}_excluded_{ym}_run{export_id}.csv"
 
         data = _read_storage_or_local_bytes(primary_key, base_archive, active_storage)
