@@ -325,9 +325,10 @@ async def audit_missing_evidence(snapshot: Dict[str, Any]) -> List[AuditIssue]:
                 )
             )
 
-        total_amt = abs(int(row.get("total_amount") or 0))
+        raw_total = int(row.get("total_amount") or 0)
+        total_amt = abs(raw_total)
         if (
-            total_amt >= 30_000
+            raw_total >= 30_000
             and str(row.get("reconcile_status") or "") == "SMS_ONLY"
             and not row.get("archived_file_name")
             and not row.get("biz_reg_no")
@@ -375,11 +376,12 @@ async def audit_tax_disallowance_risk(snapshot: Dict[str, Any]) -> List[AuditIss
     for row in snapshot["rows"]:
         tx_id = int(row["tx_id"])
         acc_code = str(row.get("account_code") or "999")
-        if acc_code == "900":
+        raw_total_amt = int(row.get("total_amount") or 0)
+        if acc_code == "900" or raw_total_amt <= 0:
             continue
 
         merchant_name = str(row.get("raw_merchant_name") or "")
-        total_amt = abs(int(row.get("total_amount") or 0))
+        total_amt = abs(raw_total_amt)
         memo = str(row.get("counterparty_info") or "").strip()
         dt_str = str(row.get("transacted_at") or "")[:10]
         is_weekend = False

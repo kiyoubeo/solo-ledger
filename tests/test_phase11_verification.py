@@ -672,6 +672,9 @@ def test_all_dashboard_actions_expose_progress_and_completion_feedback() -> None
             'id="cloud-pull-scope"',
             'id="badge-cloud-push-blocked"',
             'id="upload-extra-actions"',
+            'id="btn-auto-process-cancellations"',
+            'id="cancel-fallback-policy-select"',
+            'id="btn-pending-auto-cancel"',
             "async function runTrackedAction(",
             "function switchCompanyPage(",
             "function openTaxExportModal(",
@@ -679,6 +682,7 @@ def test_all_dashboard_actions_expose_progress_and_completion_feedback() -> None
             "async function loadTaxExportHistory(",
             "async function downloadTaxExportFile(",
             "async function pullLedgerFromCloud(",
+            "async function autoProcessCanceledTransactions(",
         ):
             assert required_symbol in html_text, f"Missing dashboard UI/JS contract: {required_symbol}"
 
@@ -694,6 +698,7 @@ def test_all_dashboard_actions_expose_progress_and_completion_feedback() -> None
             "deleteSingleTx",
             "importPhoneSms",
             "reapplyRules",
+            "autoProcessCanceledTransactions",
             "generateElectronicSlips",
             "backupToNas",
             "submitCoupangPaste",
@@ -1118,3 +1123,177 @@ def test_checklist_verifier_rule_detects_unchecked_or_missing_test(tmp_path: Pat
     res_missing_fn = verify_feature_verification_checklist(checklist_path=missing_fn_doc)
     assert res_missing_fn["passed"] is False
     assert any("test_non_existent_phantom_function" in e for e in res_missing_fn["errors"])
+
+
+@pytest.mark.parametrize("company_opt", ["corporate", "personal"])
+@pytest.mark.parametrize("policy_opt", ["auto_offset", "exclude_900", "matched_only"])
+@pytest.mark.parametrize("ym_opt", [None, "ALL", "202610"])
+def test_negative_cancellation_auto_processing_option_matrix_and_webhooks(
+    tmp_path: Path,
+    monkeypatch,
+    company_opt: str,
+    policy_opt: str,
+    ym_opt: str | None,
+) -> None:
+    """Verify every option combination of POST /api/v1/transactions/auto-process-cancellations & SMS/Push cancel."""
+    corp_db = tmp_path / f"corp_{company_opt}_{policy_opt}_{ym_opt}.db"
+    pers_db = tmp_path / f"pers_{company_opt}_{policy_opt}_{ym_opt}.db"
+    arch_dir = tmp_path / f"arch_{company_opt}_{policy_opt}_{ym_opt}"
+    monkeypatch.setenv("SOLOLEDGER_DB_PATH", str(corp_db))
+    monkeypatch.setenv("SOLOLEDGER_PERSONAL_DB_PATH", str(pers_db))
+    monkeypatch.setenv("SOLOLEDGER_ARCHIVE_DIR", str(arch_dir))
+
+    init_db(str(corp_db))
+    init_db(str(pers_db))
+    target_db = pers_db if company_opt == "personal" else corp_db
+    conn = get_connection(str(target_db))
+    try:
+        conn.executemany(
+            "INSERT INTO merchants (biz_reg_no, merchant_name, tax_type_code, biz_status) VALUES (?, ?, ?, ?)",
+            [
+                ("1058765162", "쿠팡페이 주식회사", "GENERAL", "ACTIVE"),
+                ("2018132195", "(주)신세계", "GENERAL", "ACTIVE"),
+                ("8158101244", "십일번가 주식회사", "GENERAL", "ACTIVE"),
+            ],
+        )
+        # 1) Classified positive +38,900 & unclassified negative -38,900 in 202610
+        conn.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, transacted_at, raw_merchant_name, biz_reg_no,
+                total_amount, supply_value, vat_amount, account_code, account_name,
+                vat_deduction_type, counterparty_info, reconcile_status
+            ) VALUES (
+                '2949', '2026-10-02 16:55:00', '쿠팡 주식회사', '1058765162',
+                38900, 35364, 3536, '830', '소모품비', 'DEDUCTIBLE', '싱크대 배수구 세트', 'HOMETAX_VERIFIED'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, transacted_at, raw_merchant_name, biz_reg_no,
+                total_amount, supply_value, vat_amount, account_code, account_name,
+                vat_deduction_type, counterparty_info, reconcile_status
+            ) VALUES (
+                '2949', '2026-10-02 12:00:00', '쿠팡페이 주식회사', '1058765162',
+                -38900, -35364, -3536, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+            )
+            """
+        )
+        # 2) Unclassified 999 pair (+15,000 / -15,000) in 202610
+        conn.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, transacted_at, raw_merchant_name, biz_reg_no,
+                total_amount, supply_value, vat_amount, account_code, account_name,
+                vat_deduction_type, counterparty_info, reconcile_status
+            ) VALUES (
+                '2949', '2026-10-18 12:25:00', '(주)신세계', '2018132195',
+                15000, 13636, 1364, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, transacted_at, raw_merchant_name, biz_reg_no,
+                total_amount, supply_value, vat_amount, account_code, account_name,
+                vat_deduction_type, counterparty_info, reconcile_status
+            ) VALUES (
+                '2949', '2026-10-18 12:00:00', '(주)신세계', '2018132195',
+                -15000, -13636, -1364, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+            )
+            """
+        )
+        # 3) Standalone negative row in 202609 (-9,900) to test year_month scoping
+        conn.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, transacted_at, raw_merchant_name, biz_reg_no,
+                total_amount, supply_value, vat_amount, account_code, account_name,
+                vat_deduction_type, counterparty_info, reconcile_status
+            ) VALUES (
+                '7777', '2026-09-15 12:00:00', '십일번가 주식회사', '8158101244',
+                -9900, -9000, -900, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    headers = {**API_HEADERS, "X-SoloLedger-Company": company_opt}
+    with TestClient(app) as client:
+        # Invalid options must return 400
+        bad_pol = client.post(
+            "/api/v1/transactions/auto-process-cancellations",
+            json={"unmatched_fallback_policy": "invalid_policy"},
+            headers=headers,
+        )
+        assert bad_pol.status_code == 400
+        bad_ym = client.post(
+            "/api/v1/transactions/auto-process-cancellations",
+            json={"year_month": "202699"},
+            headers=headers,
+        )
+        assert bad_ym.status_code == 400
+
+        # Valid option execution
+        r_proc = client.post(
+            "/api/v1/transactions/auto-process-cancellations",
+            json={"unmatched_fallback_policy": policy_opt, "year_month": ym_opt},
+            headers=headers,
+        )
+        assert r_proc.status_code == 200
+        body = r_proc.json()
+        assert body["status"] == "processed"
+        assert body["unmatched_fallback_policy"] == policy_opt
+
+        dash_sum = client.get(
+            "/api/v1/dashboard/summary?year_month=202610&year=2026",
+            headers=headers,
+        ).json()
+        assert dash_sum["negative_cancel_count"] == 2
+        if policy_opt == "auto_offset":
+            assert dash_sum["pending_action_count"] == 0
+            assert dash_sum["recognized_expense_total"] == 0
+        elif policy_opt == "exclude_900":
+            assert dash_sum["pending_action_count"] == 0
+            assert dash_sum["excluded_personal_count"] == 2
+            assert dash_sum["excluded_personal_total"] == 0
+        else:
+            # matched_only resolves Coupang (-38,900) and leaves unclassified Shinsegae 999 pair
+            assert body["skipped_matched_only_count"] >= 1
+            assert dash_sum["pending_action_count"] == 2
+
+        # Verify Dashboard HTML renders '취소차감' badge on negative rows
+        dash_html = client.get(
+            f"/dashboard/{company_opt}?start_date=2026-10-01&end_date=2026-10-31",
+            headers=headers,
+        ).text
+        assert "취소차감" in dash_html
+
+        # Verify real-time SMS approval followed by SMS full cancellation cancels both cleanly
+        r_sms_approve = client.post(
+            "/api/v1/webhooks/sms",
+            json={
+                "raw_message": "[Web발신] 우리(2949) 승인 45,000원 일시불 10/28 14:10 (주)쿠팡 승인번호:88112233",
+                "received_at": "2026-10-28T14:10:00",
+            },
+            headers=headers,
+        )
+        assert r_sms_approve.status_code == 200
+        orig_sms_id = r_sms_approve.json()["tx_id"]
+
+        r_sms_cancel = client.post(
+            "/api/v1/webhooks/sms",
+            json={
+                "raw_message": "[Web발신] 우리(2949) 승인취소 45,000원 일시불 10/28 14:12 (주)쿠팡 승인번호:88112233",
+                "received_at": "2026-10-28T14:12:00",
+            },
+            headers=headers,
+        )
+        assert r_sms_cancel.status_code == 200
+        assert r_sms_cancel.json()["canceled_original_tx_id"] == orig_sms_id
+

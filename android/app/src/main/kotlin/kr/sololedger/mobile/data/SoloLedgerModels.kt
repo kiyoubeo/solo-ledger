@@ -13,6 +13,25 @@ data class TaxAccountOption(
 }
 
 object SoloLedgerCatalog {
+  const val DEFAULT_CLOUD_SERVER_URL: String = "https://sololedger-api-ccvvq667la-du.a.run.app"
+
+  fun normalizeCompanyId(raw: String?): String {
+    val cleaned = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+    return if (cleaned == "personal" || cleaned == "이스케이프디" || cleaned == "escaped") {
+      "personal"
+    } else {
+      "corporate"
+    }
+  }
+
+  fun companyDisplayName(companyId: String): String {
+    return if (normalizeCompanyId(companyId) == "personal") {
+      "개인 · 이스케이프디"
+    } else {
+      "법인 · 디자인도하다"
+    }
+  }
+
   val accounts: List<TaxAccountOption> =
     listOf(
       TaxAccountOption("501", "원재료비", "인테리어·시공 자재 및 공구 (공제)"),
@@ -201,4 +220,11 @@ data class QueuedCardPush(
   val body: String,
   val receivedAt: String,
   val cardHint: String,
+)
+
+data class PendingUnlinkedReceipt(
+  val receiptId: Int,
+  val archivedFileName: String,
+  val createdAt: String,
+  val receiptFileUrl: String,
 )

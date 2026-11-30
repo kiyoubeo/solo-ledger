@@ -13,6 +13,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from sololedger import __version__
 from sololedger.archiver import compute_sha256_hex, save_receipt_files
 from sololedger.config import settings
+from sololedger.reconciler import (
+    auto_process_negative_cancellations,
+    sync_linked_negative_cancellations_for_tx,
+)
 from sololedger.sms_parser import (
     format_card_label,
     load_corp_card_policy,
@@ -227,13 +231,16 @@ def update_transaction_classification(
             )
             _record_manual_classification(cursor, int(peer["tx_id"]), resolved_code)
             _refresh_receipt_archived_filename(cursor, int(peer["tx_id"]))
+            sync_linked_negative_cancellations_for_tx(cursor, int(peer["tx_id"]))
             propagated_count += 1
 
+    synced_cancel_count = sync_linked_negative_cancellations_for_tx(cursor, tx_id)
     archived_file_name = _refresh_receipt_archived_filename(cursor, tx_id)
     cursor.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_id,))
     updated = dict(cursor.fetchone())
     updated["archived_file_name"] = archived_file_name
     updated["propagated_merchant_count"] = propagated_count
+    updated["synced_cancel_count"] = synced_cancel_count
     return updated
 
 
@@ -409,6 +416,8 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
     auto_memo_filled_count = 0
 
     for r in rows:
+        if int(r["total_amount"]) < 0:
+            continue
         tx_id = int(r["tx_id"])
         m_name = str(r["raw_merchant_name"] or "")
         cur_code = str(r["account_code"] or "999")
@@ -574,12 +583,21 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                 _refresh_receipt_archived_filename(cursor, tx_id)
                 auto_memo_filled_count += 1
 
+    cancel_res = auto_process_negative_cancellations(cursor)
+    cancel_updated = int(cancel_res.get("updated_total_count") or 0)
+    total_updated = reclassified_count + auto_memo_filled_count + cancel_updated
+
     return {
         "status": "reapplied",
         "total_scanned": len(rows),
+        "scanned_count": len(rows),
+        "updated_count": total_updated,
         "reclassified_count": reclassified_count,
         "auto_memo_filled_count": auto_memo_filled_count,
         "exempt_synced_count": exempt_synced_count,
+        "cancel_processed_count": int(cancel_res.get("processed_negative_count") or 0),
+        "cancel_paired_positive_count": int(cancel_res.get("paired_positive_count") or 0),
+        "auto_canceled_summary": cancel_res,
     }
 
 
@@ -964,12 +982,17 @@ def build_dashboard_summary(
     non_deductible_total = 0
     excluded_personal_count = 0
     excluded_personal_total = 0
+    negative_cancel_count = 0
+    negative_cancel_total = 0
     pending_items: List[Dict[str, Any]] = []
 
     for r in rows:
         amt = int(r["total_amount"])
         vat = int(r["vat_amount"])
         total_expenditure += amt
+        if amt < 0:
+            negative_cancel_count += 1
+            negative_cancel_total += amt
         if str(r.get("account_code") or "") == "900" or str(r.get("non_deduct_reason") or "") == "PERSONAL_USE":
             excluded_personal_count += 1
             excluded_personal_total += amt
@@ -983,6 +1006,7 @@ def build_dashboard_summary(
         if r["account_code"] == "999" or (r["account_code"] != "900" and not memo):
             pending_items.append(r)
 
+    pending_negative_count = sum(1 for r in pending_items if int(r["total_amount"]) < 0)
     recognized_expense_total = total_expenditure - excluded_personal_total
     vehicle_summary = get_vehicle_expense_summary(cursor, year=target_year)
     company_prof = settings.active_company_profile
@@ -1022,6 +1046,9 @@ def build_dashboard_summary(
         "deductible_vat": deductible_vat,
         "non_deductible_vat": non_deductible_vat,
         "non_deductible_total": non_deductible_total,
+        "negative_cancel_count": negative_cancel_count,
+        "negative_cancel_total": negative_cancel_total,
+        "pending_negative_count": pending_negative_count,
         "pending_action_count": len(pending_items),
         "pending_transactions": pending_items,
         "transactions": rows,
@@ -1380,7 +1407,15 @@ def render_dashboard_html(
                 str(atx.get("card_label") or format_card_label(atx["card_last4"]))
             )
             a_merch = html.escape(str(atx["raw_merchant_name"]))
-            a_amt = f"{int(atx['total_amount']):,}원"
+            a_amt_int = int(atx["total_amount"])
+            a_cancel_badge = (
+                " <span class='badge cancel'>취소차감</span>" if a_amt_int < 0 else ""
+            )
+            a_amt = (
+                f"<span class='amt-negative'>{a_amt_int:,}원</span>"
+                if a_amt_int < 0
+                else f"<strong>{a_amt_int:,}원</strong>"
+            )
             a_sup = f"{int(atx['supply_value']):,}원"
             a_vat = f"{int(atx['vat_amount']):,}원"
             a_ded = html.escape(str(atx["vat_deduction_type"]))
@@ -1418,8 +1453,8 @@ def render_dashboard_html(
                 f"<td>#{atx_id}</td>"
                 f"<td>{a_dt_link}</td>"
                 f"<td><span class='badge card'>{ac_lbl}</span></td>"
-                f"<td><strong>{a_merch}</strong></td>"
-                f"<td class='num'><strong>{a_amt}</strong></td>"
+                f"<td><strong>{a_merch}</strong>{a_cancel_badge}</td>"
+                f"<td class='num'>{a_amt}</td>"
                 f"<td class='num'>{a_sup}</td>"
                 f"<td class='num'>{a_vat}</td>"
                 f"<td>{a_ded}</td>"
@@ -1516,7 +1551,14 @@ def render_dashboard_html(
         c_lbl = html.escape(str(item.get("card_label") or format_card_label(item["card_last4"])))
         merchant = html.escape(str(item["raw_merchant_name"]))
         amt_int = int(item["total_amount"])
-        amt_str = f"{amt_int:,}원"
+        p_cancel_badge = (
+            " <span class='badge cancel'>취소차감</span>" if amt_int < 0 else ""
+        )
+        amt_str = (
+            f"<span class='amt-negative'>{amt_int:,}원</span>"
+            if amt_int < 0
+            else f"{amt_int:,}원"
+        )
         cur_code = str(item["account_code"])
         memo_val = html.escape(str(item.get("counterparty_info") or ""))
         acc_opts = []
@@ -1537,7 +1579,7 @@ def render_dashboard_html(
             f"<td class='tx-pin-cell' title='클릭 시 이 전표 행을 상단 기준행으로 고정/해제'>#{tx_id}</td>"
             f"<td>{dt_link}</td>"
             f"<td><span class='badge card'>{c_lbl}</span></td>"
-            f"<td><strong>{merchant}</strong></td>"
+            f"<td><strong>{merchant}</strong>{p_cancel_badge}</td>"
             f"<td class='num'>{amt_str}</td>"
             f"<td>{acc_select}</td>"
             f"<td><input type='text' id='memo-{tx_id}' value='{memo_val}' "
@@ -1564,7 +1606,15 @@ def render_dashboard_html(
         tx_id = tx["tx_id"]
         c_lbl = html.escape(str(tx.get("card_label") or format_card_label(tx["card_last4"])))
         merchant = html.escape(str(tx["raw_merchant_name"]))
-        amt_str = f"{int(tx['total_amount']):,}원"
+        tx_amt_int = int(tx["total_amount"])
+        tx_cancel_badge = (
+            " <span class='badge cancel'>취소차감</span>" if tx_amt_int < 0 else ""
+        )
+        amt_str = (
+            f"<span class='amt-negative'>{tx_amt_int:,}원</span>"
+            if tx_amt_int < 0
+            else f"{tx_amt_int:,}원"
+        )
         vat_str = f"{int(tx['vat_amount']):,}원"
         tx_acc_code = html.escape(str(tx["account_code"]))
         acc_str = html.escape(f"{tx['account_code']} {tx['account_name']}")
@@ -1602,7 +1652,7 @@ def render_dashboard_html(
             f"<td class='tx-pin-cell' title='클릭 시 이 전표 행을 상단 기준행으로 고정/해제'>#{tx_id}</td>"
             f"<td>{dt_link}</td>"
             f"<td><span class='badge card'>{c_lbl}</span></td>"
-            f"<td>{merchant}</td>"
+            f"<td>{merchant}{tx_cancel_badge}</td>"
             f"<td class='num'>{amt_str}</td>"
             f"<td class='num'>{vat_str}</td>"
             f"<td>{acc_cell_link}</td>"
@@ -1825,6 +1875,9 @@ def render_dashboard_html(
     }}
     .scroll-top-btn:hover {{ background: #e2e8f0; color: #0f172a; }}
     .badge.warn {{ background: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 4px; }}
+    .badge.cancel {{ background: #fee2e2; color: #b91c1c; padding: 2px 7px; border-radius: 4px;
+                     font-weight: 700; font-size: 11px; margin-left: 5px; white-space: nowrap; }}
+    .amt-negative {{ color: #dc2626; font-weight: 700; }}
     .badge.card {{ background: #dbeafe; color: #1e40af; padding: 3px 8px; border-radius: 4px;
                    font-weight: 600; font-size: 12px; }}
     .badge.env {{ background: #dcfce7; color: #166534; padding: 3px 10px; border-radius: 6px;
@@ -2082,7 +2135,9 @@ def render_dashboard_html(
         </div>
       </div>
       <div class="action-toolbar no-print">
-        <input type="file" id="receipt-file-input" accept="image/*,.pdf" multiple
+        <input type="file" id="receipt-camera-input" accept="image/*" capture="environment"
+               style="display:none" onchange="uploadReceiptFile(this)" />
+        <input type="file" id="receipt-file-input" accept="image/*,.pdf,.heic,.heif" multiple
                style="display:none" onchange="uploadReceiptFile(this)" />
         <input type="file" id="csv-file-input" accept=".csv,.txt,.xls,.xlsx,.html,.json" multiple
                style="display:none" onchange="uploadCsvFile(this)" />
@@ -2094,6 +2149,10 @@ def render_dashboard_html(
                 onclick="document.getElementById('csv-file-input').click()">
           카드사/홈택스 전표 업로드
         </button>
+        <button title="모바일 후면 카메라를 즉시 열어 영수증을 바로 촬영해 업로드합니다."
+                onclick="document.getElementById('receipt-camera-input').click()">
+          📷 영수증 촬영(카메라)
+        </button>
         <button title="Ctrl·Shift 클릭으로 여러 개의 영수증 이미지·PDF를 한꺼번에 업로드할 수 있습니다."
                 onclick="document.getElementById('receipt-file-input').click()">
           영수증 업로드(OCR)
@@ -2103,6 +2162,11 @@ def render_dashboard_html(
         <button onclick="openCoupangModal()">🛒 쿠팡 주문·영수증 자동매칭</button>
         <button onclick="importPhoneSms()">USB 휴대폰 문자 가져오기</button>
         <button onclick="reapplyRules()">스마트 자동분류 실행</button>
+        <button id="btn-auto-process-cancellations" style="background:#dc2626;"
+                title="음수('- 금액') 취소·부분취소 카드 내역을 원거래와 자동 매칭하여 계정·부가세 상계 처리합니다"
+                onclick="autoProcessCanceledTransactions('auto_offset')">
+          🔄 취소내역(-금액) 자동처리
+        </button>
         <button onclick="generateElectronicSlips()">전자 매출전표 일괄 생성</button>
         <button style="background:#7c3aed;"
                 onclick="openGraphAuditModal()">🕸️ 세무감사·지식그래프</button>
@@ -2114,6 +2178,13 @@ def render_dashboard_html(
           ☁️ 클라우드 · PC 디버깅 동기화
         </button>
         <button class="secondary" onclick="backupToNas()">NAS(Z:\\) 백업 동기화</button>
+        <button class="secondary"
+                onclick="window.open(
+                  ACTIVE_COMPANY_ID === 'personal' ? '/mobile/personal' : '/mobile/corporate',
+                  '_blank'
+                )">
+          📱 모바일 전용 앱 (iOS·Android)
+        </button>
         <button class="secondary" onclick="window.open('/manual', '_blank')">
           사용 매뉴얼(HTML)
         </button>
@@ -2304,6 +2375,19 @@ def render_dashboard_html(
         </span>
       </div>
       <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+        <select id="cancel-fallback-policy-select" style="font-size:12px; padding:5px 8px;"
+                title="'- 금액' 취소 전표 중 원거래가 미분류(999)이거나 이전 기간인 경우의 처리 기준">
+          <option value="auto_offset" selected>취소 상계: 원거래·830 자동상계 (권장)</option>
+          <option value="exclude_900">취소 상계: 미매칭건 경비제외(900)</option>
+          <option value="matched_only">취소 상계: 원거래 확정건만 매칭</option>
+        </select>
+        <button type="button" id="btn-pending-auto-cancel"
+                style="background:#dc2626; font-size:12px; font-weight:700;"
+                title="음수('- 금액') 취소·부분취소 내역을 원거래와 자동 매칭하여 미분류 목록에서 정리합니다"
+                onclick="autoProcessCanceledFromPendingBar()">
+          🔄 '- 금액' 취소내역 자동처리
+        </button>
+        <span class="filter-divider"></span>
         <select id="bulk-acc-select" style="font-size:12px; padding:5px 8px;">
           {bulk_acc_select_html}
         </select>
@@ -4180,7 +4264,7 @@ def render_dashboard_html(
     async function reapplyRules() {{
       await runTrackedAction({{
         title: '⏳ 스마트 자동분류 규칙 일괄 적용 진행 중...',
-        stepLabel: ACTIVE_COMPANY_NAME + ' 전표 자동분류 및 세무 규칙 매칭 중',
+        stepLabel: ACTIVE_COMPANY_NAME + ' 전표 자동분류 · 취소(-금액) 상계 및 세무 규칙 매칭 중',
         runFn: async function() {{
           const res = await fetch('/api/v1/system/reapply-rules', {{
             method: 'POST',
@@ -4194,10 +4278,61 @@ def render_dashboard_html(
           return data;
         }},
         doneTitle: '✅ 스마트 자동분류 실행 완료',
-        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장의 미분류 및 가맹점 규칙 재분류가 완료되었습니다.',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장의 미분류·가맹점 규칙 및 취소(-금액) 상계 정리가 완료되었습니다.',
         buildSummary: function(data) {{
-          return '검사 전표: <strong>' + Number(data.scanned_count || 0) + '건</strong>'
-            + ' · 자동 분류 갱신: <strong>' + Number(data.updated_count || 0) + '건</strong>';
+          const cancelNote = Number(data.cancel_processed_count || 0) > 0
+            ? (' · 취소(-금액) 자동처리: <strong>' + Number(data.cancel_processed_count) + '건</strong>')
+            : '';
+          return '검사 전표: <strong>' + Number(data.scanned_count || data.total_scanned || 0) + '건</strong>'
+            + ' · 자동 분류 갱신: <strong>' + Number(data.updated_count || 0) + '건</strong>'
+            + cancelNote;
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
+      }});
+    }}
+    function autoProcessCanceledFromPendingBar() {{
+      const sel = document.getElementById('cancel-fallback-policy-select');
+      const policy = sel ? String(sel.value || 'auto_offset') : 'auto_offset';
+      autoProcessCanceledTransactions(policy);
+    }}
+    async function autoProcessCanceledTransactions(policyOverride) {{
+      const resolvedPolicy = String(policyOverride || 'auto_offset').trim() || 'auto_offset';
+      await runTrackedAction({{
+        title: '⏳ 취소·환불 카드 내역(- 금액) 자동 매칭 진행 중...',
+        stepLabel: ACTIVE_COMPANY_NAME + ' 음수(- 금액) 취소 전표 원거래 추적 및 계정·부가세 상계 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/auto-process-cancellations', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              unmatched_fallback_policy: resolvedPolicy,
+              force_resync: false
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 취소·환불 카드 내역(- 금액) 자동 처리 완료',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장의 음수(- 금액) 취소 카드 내역이 원거래와 자동 상계 처리되었습니다.',
+        buildSummary: function(data) {{
+          const tiers = data.tier_breakdown || {{}};
+          const exactCnt = Number(tiers.EXACT_APPROVAL_NO || 0) + Number(tiers.EXACT_SINGLE_OFFSET || 0);
+          const splitCnt = Number(tiers.SPLIT_GROUP_OFFSET || 0);
+          const partCnt = Number(tiers.PARTIAL_REFUND_OFFSET || 0);
+          const soloCnt = Number(tiers.STANDALONE_CANCEL_FALLBACK || 0);
+          const pairedPos = Number(data.paired_positive_count || 0);
+          const syncedCnt = Number(data.synced_existing_links_count || 0);
+          return '전체 취소(-금액) 내역: <strong>' + Number(data.scanned_negative_count || 0) + '건</strong>'
+            + ' · 자동 분류·상계 완료: <strong>' + Number(data.processed_negative_count || 0) + '건</strong>'
+            + (pairedPos > 0 ? (' (미분류 원거래 동반정리 <strong>' + pairedPos + '건</strong>)') : '')
+            + (syncedCnt > 0 ? (' · 기존 연결 동기화 <strong>' + syncedCnt + '건</strong>') : '')
+            + '<br/>세부 유형: 1:1 전액취소 <strong>' + exactCnt + '건</strong> · '
+            + '다건 분할합산 <strong>' + splitCnt + '건</strong> · '
+            + '부분취소 차감 <strong>' + partCnt + '건</strong> · '
+            + '단독취소 처리 <strong>' + soloCnt + '건</strong>';
         }},
         onConfirm: function() {{ window.location.reload(); }}
       }});
@@ -4613,6 +4748,12 @@ def render_dashboard_html(
             );
           }} else if (!res.ok) {{
             throw new Error(extractUploadErrorMessage(data, res.status));
+          }} else if (data.requires_manual_link) {{
+            successFiles += 1;
+            appendUploadFileLog(
+              '⏳ <strong>' + escapeUploadHtml(file.name)
+              + '</strong> — 사진 안전 보관 완료 (0원 더미 생성 차단 · 모바일 앱에서 수동 금액/전표 확정 가능)'
+            );
           }} else {{
             successFiles += 1;
             appendUploadFileLog(

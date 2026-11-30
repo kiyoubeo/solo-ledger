@@ -16,8 +16,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kr.sololedger.mobile.data.AppPreferences
 import kr.sololedger.mobile.data.DashboardSummary
+import kr.sololedger.mobile.data.PendingUnlinkedReceipt
 import kr.sololedger.mobile.data.ReceiptDetail
 import kr.sololedger.mobile.data.SoloLedgerApiClient
+import kr.sololedger.mobile.data.SoloLedgerCatalog
 import kr.sololedger.mobile.data.TaxPackExportSummary
 import kr.sololedger.mobile.push.WooriPushListenerService
 import kr.sololedger.mobile.util.ReceiptImageCompressor
@@ -38,6 +40,7 @@ data class ShareableExportArtifact(
 data class SoloLedgerUiState(
   val isLoading: Boolean = false,
   val isConnected: Boolean = false,
+  val activeCompany: String = "corporate",
   val serverVersion: String = "",
   val serverUrl: String = "",
   val credential: String = "",
@@ -52,6 +55,9 @@ data class SoloLedgerUiState(
   val filterMode: LedgerFilterMode = LedgerFilterMode.ALL,
   val searchQuery: String = "",
   val summary: DashboardSummary? = null,
+  val unlinkedReceipts: List<PendingUnlinkedReceipt> = emptyList(),
+  val activePendingReceipt: PendingUnlinkedReceipt? = null,
+  val activePendingBitmap: Bitmap? = null,
   val activeReceiptDetail: ReceiptDetail? = null,
   val activeReceiptBitmap: Bitmap? = null,
   val lastExportSummary: TaxPackExportSummary? = null,
@@ -68,6 +74,7 @@ class SoloLedgerViewModel(application: Application) : AndroidViewModel(applicati
   private val _uiState =
     MutableStateFlow(
       SoloLedgerUiState(
+        activeCompany = prefs.activeCompany,
         serverUrl = prefs.serverUrl,
         credential = prefs.credential,
         wooriPushEnabled = prefs.wooriPushEnabled,
@@ -79,9 +86,29 @@ class SoloLedgerViewModel(application: Application) : AndroidViewModel(applicati
   val uiState: StateFlow<SoloLedgerUiState> = _uiState.asStateFlow()
 
   init {
-    if (prefs.serverUrl.isNotBlank()) {
+    if (prefs.serverUrl.isNotBlank() && prefs.bearerToken.isNotBlank()) {
       refreshDashboard(initialAutoPickLatestMonth = true)
     }
+  }
+
+  fun switchCompany(companyId: String) {
+    val norm = SoloLedgerCatalog.normalizeCompanyId(companyId)
+    if (norm == _uiState.value.activeCompany) return
+    prefs.activeCompany = norm
+    _uiState.update {
+      it.copy(
+        activeCompany = norm,
+        selectedYearMonth = "ALL",
+        selectedCardLast4 = "ALL",
+        statusBanner = "[${SoloLedgerCatalog.companyDisplayName(norm)}] 원장으로 전환 중...",
+        errorBanner = null,
+      )
+    }
+    refreshDashboard(yearMonth = "ALL", cardLast4 = "ALL", initialAutoPickLatestMonth = true)
+  }
+
+  fun showClientError(msg: String) {
+    _uiState.update { it.copy(errorBanner = msg) }
   }
 
   fun clearBanners() {
@@ -163,14 +190,17 @@ class SoloLedgerViewModel(application: Application) : AndroidViewModel(applicati
         ) {
           resolvedExportYm = data.yearMonth
         }
+        val pendingList = runCatching { api.fetchUnlinkedReceipts() }.getOrDefault(emptyList())
         _uiState.update {
           it.copy(
             isLoading = false,
             isConnected = true,
+            activeCompany = prefs.activeCompany,
             selectedYearMonth = resolvedYm,
             exportYearMonth = resolvedExportYm,
             queuedPushCount = prefs.getQueuedPushes().size,
             summary = data,
+            unlinkedReceipts = pendingList,
           )
         }
       } catch (e: Exception) {
@@ -308,7 +338,13 @@ class SoloLedgerViewModel(application: Application) : AndroidViewModel(applicati
     }
   }
 
-  fun uploadReceiptFromUri(uri: Uri, explicitTxId: Int? = null, fallbackFileName: String = "camera_receipt.jpg") {
+  fun uploadReceiptFromUri(
+    uri: Uri,
+    explicitTxId: Int? = null,
+    fallbackFileName: String = "camera_receipt.jpg",
+    cardHint: String? = null,
+    manualMemo: String? = null,
+  ) {
     viewModelScope.launch {
       _uiState.update { it.copy(isLoading = true, errorBanner = null, lastUploadMessage = null) }
       try {
@@ -318,25 +354,119 @@ class SoloLedgerViewModel(application: Application) : AndroidViewModel(applicati
             fileName = encoded.fileName,
             base64Content = encoded.base64Content,
             explicitTxId = explicitTxId,
+            cardLast4 = cardHint,
+            manualMemo = manualMemo,
           )
+        val requiresManual = res.optBoolean("requires_manual_link", false)
+        val receiptId = res.optInt("receipt_id", 0)
         val linkedTxId = res.optInt("tx_id", 0)
         val archivedName = res.optString("archived_file_name", encoded.fileName)
         val sizeKb = (encoded.byteSize / 1024).coerceAtLeast(1)
-        val msg = "영수증 등록 완료 (#$linkedTxId) · $archivedName (${sizeKb}KB)"
-        _uiState.update {
-          it.copy(
-            isLoading = false,
-            lastUploadMessage = msg,
-            statusBanner = msg,
-          )
+
+        if (requiresManual || linkedTxId <= 0) {
+          val msg = "⏳ 영수증 원본 안전 보관 완료 (#$receiptId, ${sizeKb}KB) — 금액 입력 또는 기존 전표를 선택해 주세요."
+          _uiState.update {
+            it.copy(
+              isLoading = false,
+              lastUploadMessage = msg,
+              statusBanner = msg,
+            )
+          }
+          refreshDashboard()
+          if (receiptId > 0) {
+            openPendingReceiptLinkDialog(
+              PendingUnlinkedReceipt(
+                receiptId = receiptId,
+                archivedFileName = archivedName,
+                createdAt = "",
+                receiptFileUrl = "/api/v1/receipts/$receiptId/file",
+              )
+            )
+          }
+        } else {
+          val msg = "영수증 등록 완료 (#$linkedTxId) · $archivedName (${sizeKb}KB)"
+          _uiState.update {
+            it.copy(
+              isLoading = false,
+              lastUploadMessage = msg,
+              statusBanner = msg,
+            )
+          }
+          if (explicitTxId != null || _uiState.value.activeReceiptDetail?.txId == linkedTxId) {
+            openTransactionDetail(linkedTxId)
+          }
+          refreshDashboard()
         }
-        refreshDashboard()
       } catch (e: Exception) {
         _uiState.update {
           it.copy(
             isLoading = false,
             errorBanner = "영수증 업로드 실패: ${e.message}",
           )
+        }
+      }
+    }
+  }
+
+  fun openPendingReceiptLinkDialog(item: PendingUnlinkedReceipt) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(activePendingReceipt = item, activePendingBitmap = null) }
+      val bmp =
+        runCatching {
+          api.fetchPendingReceiptImageBytes(item.receiptId)?.let { bytes ->
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+          }
+        }.getOrNull()
+      _uiState.update { state ->
+        if (state.activePendingReceipt?.receiptId == item.receiptId) {
+          state.copy(activePendingBitmap = bmp)
+        } else {
+          state
+        }
+      }
+    }
+  }
+
+  fun closePendingReceiptLinkDialog() {
+    _uiState.update { it.copy(activePendingReceipt = null, activePendingBitmap = null) }
+  }
+
+  fun confirmPendingReceiptLink(
+    receiptId: Int,
+    explicitTxId: Int?,
+    merchantName: String?,
+    totalAmount: Long?,
+    cardLast4: String?,
+    accountCode: String?,
+    memo: String?,
+  ) {
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoading = true, errorBanner = null) }
+      try {
+        val res =
+          api.linkPendingReceipt(
+            receiptId = receiptId,
+            explicitTxId = explicitTxId,
+            merchantName = merchantName,
+            totalAmount = totalAmount,
+            cardLast4 = cardLast4,
+            accountCode = accountCode,
+            counterpartyInfo = memo,
+          )
+        val txId = res.optInt("tx_id", 0)
+        val mName = res.optString("raw_merchant_name", merchantName.orEmpty())
+        _uiState.update {
+          it.copy(
+            isLoading = false,
+            activePendingReceipt = null,
+            activePendingBitmap = null,
+            statusBanner = "영수증 #$receiptId 이(가) 전표 #$txId ($mName)로 확정되었습니다.",
+          )
+        }
+        refreshDashboard()
+      } catch (e: Exception) {
+        _uiState.update {
+          it.copy(isLoading = false, errorBanner = "보류 영수증 확정 실패: ${e.message}")
         }
       }
     }

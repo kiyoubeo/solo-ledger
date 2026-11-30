@@ -407,3 +407,271 @@ def test_deduplicate_ledger_transactions_and_ecommerce_matching(db_conn, tmp_pat
     assert oasis_id in ecom_res["updated_tx_ids"]
 
 
+def test_auto_process_negative_cancellations_all_five_tiers_and_live_sync(db_conn):
+    """Verify all 5 tiers of negative ('- 금액') card cancellation auto-processing, live sync, and audit."""
+    import asyncio
+
+    from sololedger.audit_graph import run_pre_export_tax_audit
+    from sololedger.dashboard import reapply_tax_rules_to_ledger, update_transaction_classification
+    from sololedger.importers import import_and_reconcile_hometax_csv
+    from sololedger.reconciler import auto_process_negative_cancellations
+
+    cur = db_conn.cursor()
+
+    # Seed merchants (includingGENERAL & SIMPLIFIED/EXEMPT check)
+    cur.executemany(
+        "INSERT INTO merchants (biz_reg_no, merchant_name, tax_type_code, biz_status) VALUES (?, ?, ?, ?)",
+        [
+            ("1058765162", "쿠팡페이 주식회사", "GENERAL", "ACTIVE"),
+            ("8158101244", "십일번가 주식회사", "GENERAL", "ACTIVE"),
+            ("5248601528", "네이버파이낸셜 주식회사", "GENERAL", "ACTIVE"),
+            ("2178114493", "주식회사스마트로", "GENERAL", "ACTIVE"),
+            ("2308200679", "영중농협 하나로마트", "GENERAL", "ACTIVE"),
+        ],
+    )
+
+    # 1. Tier 1 (EXACT_APPROVAL_NO): same approval_no 90001111 (+22,000 / -22,000)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '90001111', '2026-10-01 10:15:00', '쿠팡 주식회사', '1058765162',
+            22000, 20000, 2000, '501', '원재료비', 'DEDUCTIBLE', '현장 타카핀 세트', 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t1_pos_id = int(cur.lastrowid)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '90001111', '2026-10-01 12:00:00', '쿠팡페이 주식회사', '1058765162',
+            -22000, -20000, -2000, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t1_neg_id = int(cur.lastrowid)
+
+    # 2a. Tier 2 (EXACT_SINGLE_OFFSET - classified counterpart): Coupang +38,900 <-> Coupay -38,900
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '46577202', '2026-10-02 16:55:00', '쿠팡 주식회사', '1058765162',
+            38900, 35364, 3536, '830', '소모품비', 'DEDUCTIBLE',
+            '퓨레코 스탠다드 싱크대 올스텐배수구 교체 세트', 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t2_pos_id = int(cur.lastrowid)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', NULL, '2026-10-02 12:00:00', '쿠팡페이 주식회사', '1058765162',
+            -38900, -35364, -3536, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t2_neg_id = int(cur.lastrowid)
+
+    # 2b. Tier 2 (EXACT_SINGLE_OFFSET - BOTH 999 unclassified pair): Hanaro Mart +62,630 <-> -62,630
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '71566053', '2026-10-18 12:25:00', '영중농협 하나로마트', '2308200679',
+            62630, 56936, 5694, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t2b_pos_id = int(cur.lastrowid)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', NULL, '2026-10-18 12:00:00', '영중농협 하나로마트', '2308200679',
+            -62630, -56936, -5694, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t2b_neg_id = int(cur.lastrowid)
+
+    # 3. Tier 3 (SPLIT_GROUP_OFFSET): 11st +105,800 <-> (-92,590 + -13,210)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', '42528487', '2026-10-13 14:45:00', '십일번가 주식회사', '8158101244',
+            105800, 96182, 9618, '830', '소모품비', 'DEDUCTIBLE',
+            '[더엠제이] 2026-10-13 주문번호 20261013108321467', 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t3_pos_id = int(cur.lastrowid)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', NULL, '2026-10-13 12:00:00', '십일번가 주식회사', '8158101244',
+            -92590, -84173, -8417, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t3_neg1_id = int(cur.lastrowid)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '2949', NULL, '2026-10-13 12:00:00', '십일번가 주식회사', '8158101244',
+            -13210, -12009, -1201, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t3_neg2_id = int(cur.lastrowid)
+
+    # 4. Tier 4 (PARTIAL_REFUND_OFFSET): Smartro SRT ticket +49,400 (812 NON_DEDUCTIBLE) <-> -47,300 refund
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, non_deduct_reason, counterparty_info, reconcile_status
+        ) VALUES (
+            '1175', NULL, '2026-10-05 12:00:00', '주식회사스마트로', '2178114493',
+            49400, 44909, 4491, '812', '여비교통비', 'NON_DEDUCTIBLE', 'PASSENGER_TRANSPORT',
+            '[(주)이네이블] SRT 승차권 예매', 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t4_pos_id = int(cur.lastrowid)
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '1175', NULL, '2026-10-08 12:00:00', '주식회사스마트로', '2178114493',
+            -47300, -43000, -4300, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t4_neg_id = int(cur.lastrowid)
+
+    # 5. Tier 5 (STANDALONE_CANCEL_FALLBACK): prior-year NaverPay refund -8,900 with no positive row
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name, biz_reg_no,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES (
+            '7014', NULL, '2026-10-03 12:00:00', '네이버파이낸셜 주식회사', '5248601528',
+            -8900, -8091, -809, '999', '미분류', 'PENDING', NULL, 'HOMETAX_VERIFIED'
+        )
+        """
+    )
+    t5_neg_id = int(cur.lastrowid)
+
+    outcome = auto_process_negative_cancellations(cur)
+    assert outcome["processed_negative_count"] == 7
+    assert outcome["paired_positive_count"] == 1
+    assert outcome["tier_breakdown"]["EXACT_APPROVAL_NO"] == 1
+    assert outcome["tier_breakdown"]["EXACT_SINGLE_OFFSET"] == 2
+    assert outcome["tier_breakdown"]["SPLIT_GROUP_OFFSET"] == 2
+    assert outcome["tier_breakdown"]["PARTIAL_REFUND_OFFSET"] == 1
+    assert outcome["tier_breakdown"]["STANDALONE_CANCEL_FALLBACK"] == 1
+
+    # Check Tier 1..5 DB states
+    r_t1 = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t1_neg_id,)).fetchone())
+    assert r_t1["account_code"] == "501"
+    assert f"#{t1_pos_id}" in r_t1["counterparty_info"]
+
+    r_t2 = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t2_neg_id,)).fetchone())
+    assert r_t2["account_code"] == "830"
+    assert r_t2["vat_deduction_type"] == "DEDUCTIBLE"
+    assert f"#{t2_pos_id}" in r_t2["counterparty_info"]
+
+    r_t2b_p = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t2b_pos_id,)).fetchone())
+    r_t2b_n = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t2b_neg_id,)).fetchone())
+    assert r_t2b_p["account_code"] == "830"
+    assert r_t2b_n["account_code"] == "830"
+    assert r_t2b_p["total_amount"] + r_t2b_n["total_amount"] == 0
+
+    for sid in (t3_neg1_id, t3_neg2_id):
+        r_s = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (sid,)).fetchone())
+        assert r_s["account_code"] == "830"
+        assert "분할취소" in r_s["counterparty_info"]
+        assert f"#{t3_pos_id}" in r_s["counterparty_info"]
+
+    r_t4 = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t4_neg_id,)).fetchone())
+    assert r_t4["account_code"] == "812"
+    assert r_t4["vat_deduction_type"] == "NON_DEDUCTIBLE"
+    assert r_t4["non_deduct_reason"] == "PASSENGER_TRANSPORT"
+    assert f"#{t4_pos_id}" in r_t4["counterparty_info"]
+
+    r_t5 = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t5_neg_id,)).fetchone())
+    assert r_t5["account_code"] == "830"
+    assert r_t5["vat_deduction_type"] == "DEDUCTIBLE"
+
+    # Verify zero remaining 999 rows and reapply_tax_rules_to_ledger preserves all resolved cancellations
+    reapply_res = reapply_tax_rules_to_ledger(cur)
+    assert reapply_res["status"] == "reapplied"
+    rem_999 = cur.execute("SELECT COUNT(*) FROM card_transactions WHERE account_code = '999'").fetchone()[0]
+    assert rem_999 == 0
+
+    # Verify live reclassification sync: changing original t2b_pos_id -> '900' updates t2b_neg_id -> '900'!
+    upd_pos = update_transaction_classification(cur, tx_id=t2b_pos_id, account_code="900")
+    assert upd_pos["synced_cancel_count"] == 1
+    r_t2b_n_after = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (t2b_neg_id,)).fetchone()
+    )
+    assert r_t2b_n_after["account_code"] == "900"
+    assert r_t2b_n_after["vat_deduction_type"] == "NON_DEDUCTIBLE"
+    assert r_t2b_n_after["non_deduct_reason"] == "PERSONAL_USE"
+
+    # Verify Hometax CSV import auto-processes negative rows immediately without manual step
+    ht_csv = (
+        "거래일자,카드번호,카드사,가맹점사업자번호,가맹점명,가맹점유형,업태,업종,공급가액,세액,봉사료,합계,공제여부결정,비고\n"
+        "2026-10-25,2949,우리카드,1058765162,쿠팡페이 주식회사,일반과세자,전자상거래,소매,18182,1818,0,20000,공제,\n"
+        "2026-10-26,2949,우리카드,1058765162,쿠팡페이 주식회사,일반과세자,전자상거래,소매,-18182,-1818,0,-20000,공제,\n"
+    )
+    imp_res = import_and_reconcile_hometax_csv(cur, ht_csv)
+    assert imp_res["auto_canceled_summary"]["processed_negative_count"] >= 1
+    assert cur.execute("SELECT COUNT(*) FROM card_transactions WHERE account_code = '999'").fetchone()[0] == 0
+
+    # Verify pre-export parallel tax audit passes cleanly with 0 errors
+    audit_report = asyncio.run(run_pre_export_tax_audit(cur, "202610"))
+    assert audit_report["ready_for_export"] is True, audit_report["issues"]
+    assert audit_report["error_count"] == 0
+
+
+

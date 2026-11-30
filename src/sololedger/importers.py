@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from sololedger.models import ReconcileItem
-from sololedger.reconciler import reconcile_single_item
+from sololedger.reconciler import auto_process_negative_cancellations, reconcile_single_item
 from sololedger.sms_parser import (
     is_allowed_corporate_card,
     load_corp_card_policy,
@@ -629,10 +629,13 @@ def import_and_reconcile_hometax_csv(
         st = r["match_stage"]
         stage_counts[st] = stage_counts.get(st, 0) + 1
 
+    cancel_summary = auto_process_negative_cancellations(cursor)
+
     return {
         "status": "imported",
         "total_rows": len(results),
         "skipped_personal_count": skipped_personal_count,
         "stage_breakdown": stage_counts,
+        "auto_canceled_summary": cancel_summary,
         "results": results,
     }

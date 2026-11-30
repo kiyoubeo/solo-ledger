@@ -12,8 +12,8 @@ android {
     applicationId = "kr.sololedger.mobile"
     minSdk = 26
     targetSdk = 36
-    versionCode = 3
-    versionName = "1.5.6"
+    versionCode = 4
+    versionName = "1.7.0"
   }
 
   buildTypes {

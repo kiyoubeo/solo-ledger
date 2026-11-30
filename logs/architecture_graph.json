@@ -3,21 +3,21 @@
   "errors": [],
   "summary": {
     "mode": "source",
-    "module_count": 30,
-    "module_edge_count": 118,
+    "module_count": 31,
+    "module_edge_count": 124,
     "cycle_count": 0,
     "untested_module_count": 0,
-    "route_count": 77,
+    "route_count": 87,
     "autowire_verified_count": 5,
     "sqlite_table_count": 6,
     "fk_edge_count": 3,
     "state_graph_node_count": 6,
     "bq_table_count": 9,
     "gql_query_count": 3,
-    "total_nodes": 148,
-    "total_edges": 216
+    "total_nodes": 159,
+    "total_edges": 230
   },
-  "mermaid": "flowchart LR\n    MODS[\"SoloLedger Python Modules (30)\"]\n    WF[\"workflow_graph.py (StateGraph + Checkpointer)\"]\n    AUD[\"audit_graph.py (Parallel Fan-out/Join)\"]\n    BQ[\"bq_graph_exporter.py (BigQuery Property Graph)\"]\n    DB[\"SQLite Ledger (6 Tables)\"]\n    MODS --> WF\n    MODS --> AUD\n    MODS --> BQ\n    WF --> DB\n    AUD --> DB\n    R1[\"GET /api/v1/analytics/bigquery-status\"] -->|\"get_bigquery_connection_status\"| WF\n    R2[\"GET /api/v1/system/engineering-graph\"] -->|\"verify_engineering_graph\"| WF\n    R3[\"PATCH /api/v1/transactions/{tx_id}\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R4[\"POST /api/v1/analytics/bigquery-export\"] -->|\"export_ledger_graph_to_bigquery\"| WF\n    R5[\"POST /api/v1/analytics/bigquery-provision\"] -->|\"provision_bigquery_dataset_and_graph\"| WF\n    R6[\"POST /api/v1/audits/tax-pack/{year_month}\"] -->|\"run_pre_export_tax_audit\"| AUD\n    R7[\"POST /api/v1/exports/tax-pack\"] -->|\"run_pre_export_tax_audit\"| AUD\n    R8[\"POST /api/v1/receipts/upload\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R9[\"POST /api/v1/transactions/bulk-update\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R10[\"POST /api/v1/transactions/{tx_id}/statement\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R11[\"POST /api/v1/webhooks/push\"] -->|\"run_transaction_workflow\"| WF\n    R12[\"POST /api/v1/webhooks/sms\"] -->|\"run_transaction_workflow\"| WF\n    R13[\"POST /api/v1/webhooks/telegram\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R14[\"POST /api/v1/workflows/transactions/{tx_id}/resume\"] -->|\"resume_transaction_workflow\"| WF\n    R15[\"POST /api/v1/workflows/transactions/{tx_id}/run\"] -->|\"run_transaction_workflow\"| WF",
+  "mermaid": "flowchart LR\n    MODS[\"SoloLedger Python Modules (31)\"]\n    WF[\"workflow_graph.py (StateGraph + Checkpointer)\"]\n    AUD[\"audit_graph.py (Parallel Fan-out/Join)\"]\n    BQ[\"bq_graph_exporter.py (BigQuery Property Graph)\"]\n    DB[\"SQLite Ledger (6 Tables)\"]\n    MODS --> WF\n    MODS --> AUD\n    MODS --> BQ\n    WF --> DB\n    AUD --> DB\n    R1[\"GET /api/v1/analytics/bigquery-status\"] -->|\"get_bigquery_connection_status\"| WF\n    R2[\"GET /api/v1/system/engineering-graph\"] -->|\"verify_engineering_graph\"| WF\n    R3[\"PATCH /api/v1/transactions/{tx_id}\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R4[\"POST /api/v1/analytics/bigquery-export\"] -->|\"export_ledger_graph_to_bigquery\"| WF\n    R5[\"POST /api/v1/analytics/bigquery-provision\"] -->|\"provision_bigquery_dataset_and_graph\"| WF\n    R6[\"POST /api/v1/audits/tax-pack/{year_month}\"] -->|\"run_pre_export_tax_audit\"| AUD\n    R7[\"POST /api/v1/exports/tax-pack\"] -->|\"run_pre_export_tax_audit\"| AUD\n    R8[\"POST /api/v1/receipts/upload\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R9[\"POST /api/v1/receipts/{receipt_id}/link\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R10[\"POST /api/v1/transactions/auto-process-cancellations\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R11[\"POST /api/v1/transactions/bulk-update\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R12[\"POST /api/v1/transactions/{tx_id}/statement\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R13[\"POST /api/v1/webhooks/push\"] -->|\"run_transaction_workflow\"| WF\n    R14[\"POST /api/v1/webhooks/sms\"] -->|\"run_transaction_workflow\"| WF\n    R15[\"POST /api/v1/webhooks/telegram\"] -->|\"sync_checkpoint_from_ledger\"| WF\n    R16[\"POST /api/v1/workflows/transactions/{tx_id}/resume\"] -->|\"resume_transaction_workflow\"| WF\n    R17[\"POST /api/v1/workflows/transactions/{tx_id}/run\"] -->|\"run_transaction_workflow\"| WF",
   "graph": {
     "nodes": [
       {
@@ -94,6 +94,11 @@
         "id": "sololedger.merchant_service",
         "layer": "MODULE",
         "label": "sololedger.merchant_service"
+      },
+      {
+        "id": "sololedger.mobile_pwa",
+        "layer": "MODULE",
+        "label": "sololedger.mobile_pwa"
       },
       {
         "id": "sololedger.models",
@@ -361,6 +366,11 @@
         "label": "GET /api/v1/receipts"
       },
       {
+        "id": "route:GET /api/v1/receipts/{receipt_id}/file",
+        "layer": "ROUTE",
+        "label": "GET /api/v1/receipts/{receipt_id}/file"
+      },
+      {
         "id": "route:GET /api/v1/scraper/coupang-script",
         "layer": "ROUTE",
         "label": "GET /api/v1/scraper/coupang-script"
@@ -441,14 +451,49 @@
         "label": "GET /login"
       },
       {
+        "id": "route:GET /manifest.json",
+        "layer": "ROUTE",
+        "label": "GET /manifest.json"
+      },
+      {
         "id": "route:GET /manual",
         "layer": "ROUTE",
         "label": "GET /manual"
       },
       {
+        "id": "route:GET /mobile",
+        "layer": "ROUTE",
+        "label": "GET /mobile"
+      },
+      {
+        "id": "route:GET /mobile-icon.png",
+        "layer": "ROUTE",
+        "label": "GET /mobile-icon.png"
+      },
+      {
+        "id": "route:GET /mobile-icon.svg",
+        "layer": "ROUTE",
+        "label": "GET /mobile-icon.svg"
+      },
+      {
+        "id": "route:GET /mobile/corporate",
+        "layer": "ROUTE",
+        "label": "GET /mobile/corporate"
+      },
+      {
+        "id": "route:GET /mobile/personal",
+        "layer": "ROUTE",
+        "label": "GET /mobile/personal"
+      },
+      {
         "id": "route:GET /personal",
         "layer": "ROUTE",
         "label": "GET /personal"
+      },
+      {
+        "id": "route:GET /sw.js",
+        "layer": "ROUTE",
+        "label": "GET /sw.js"
       },
       {
         "id": "route:PATCH /api/v1/scraper/email-accounts/{account_id}",
@@ -524,6 +569,11 @@
         "id": "route:POST /api/v1/receipts/upload",
         "layer": "ROUTE",
         "label": "POST /api/v1/receipts/upload"
+      },
+      {
+        "id": "route:POST /api/v1/receipts/{receipt_id}/link",
+        "layer": "ROUTE",
+        "label": "POST /api/v1/receipts/{receipt_id}/link"
       },
       {
         "id": "route:POST /api/v1/reconcile",
@@ -609,6 +659,11 @@
         "id": "route:POST /api/v1/system/seed-demo",
         "layer": "ROUTE",
         "label": "POST /api/v1/system/seed-demo"
+      },
+      {
+        "id": "route:POST /api/v1/transactions/auto-process-cancellations",
+        "layer": "ROUTE",
+        "label": "POST /api/v1/transactions/auto-process-cancellations"
       },
       {
         "id": "route:POST /api/v1/transactions/bulk-delete",
@@ -824,6 +879,11 @@
       },
       {
         "source": "sololedger.api",
+        "target": "sololedger.mobile_pwa",
+        "type": "IMPORTS"
+      },
+      {
+        "source": "sololedger.api",
         "target": "sololedger.models",
         "type": "IMPORTS"
       },
@@ -1019,6 +1079,11 @@
       },
       {
         "source": "sololedger.dashboard",
+        "target": "sololedger.reconciler",
+        "type": "IMPORTS"
+      },
+      {
+        "source": "sololedger.dashboard",
         "target": "sololedger.sms_parser",
         "type": "IMPORTS"
       },
@@ -1138,6 +1203,11 @@
         "type": "IMPORTS"
       },
       {
+        "source": "sololedger.mobile_pwa",
+        "target": "sololedger.config",
+        "type": "IMPORTS"
+      },
+      {
         "source": "sololedger.nas_sync",
         "target": "sololedger.config",
         "type": "IMPORTS"
@@ -1174,7 +1244,17 @@
       },
       {
         "source": "sololedger.ocr_engine",
+        "target": "sololedger.cloud_sync",
+        "type": "IMPORTS"
+      },
+      {
+        "source": "sololedger.ocr_engine",
         "target": "sololedger.config",
+        "type": "IMPORTS"
+      },
+      {
+        "source": "sololedger.ocr_engine",
+        "target": "sololedger.dashboard",
         "type": "IMPORTS"
       },
       {
@@ -1230,6 +1310,11 @@
       {
         "source": "sololedger.plan_verifier",
         "target": "sololedger.config",
+        "type": "IMPORTS"
+      },
+      {
+        "source": "sololedger.reconciler",
+        "target": "sololedger.merchant_service",
         "type": "IMPORTS"
       },
       {
@@ -1484,12 +1569,27 @@
       },
       {
         "source": "test:test_mobile_api.py",
+        "target": "sololedger.archiver",
+        "type": "TESTS_IMPORT"
+      },
+      {
+        "source": "test:test_mobile_api.py",
         "target": "sololedger.cli",
         "type": "TESTS_IMPORT"
       },
       {
         "source": "test:test_mobile_api.py",
         "target": "sololedger.config",
+        "type": "TESTS_IMPORT"
+      },
+      {
+        "source": "test:test_mobile_api.py",
+        "target": "sololedger.mobile_pwa",
+        "type": "TESTS_IMPORT"
+      },
+      {
+        "source": "test:test_mobile_api.py",
+        "target": "sololedger.ocr_engine",
         "type": "TESTS_IMPORT"
       },
       {
@@ -1595,6 +1695,21 @@
       {
         "source": "test:test_receipt_dataset.py",
         "target": "sololedger.db",
+        "type": "TESTS_IMPORT"
+      },
+      {
+        "source": "test:test_reconciler.py",
+        "target": "sololedger.audit_graph",
+        "type": "TESTS_IMPORT"
+      },
+      {
+        "source": "test:test_reconciler.py",
+        "target": "sololedger.dashboard",
+        "type": "TESTS_IMPORT"
+      },
+      {
+        "source": "test:test_reconciler.py",
+        "target": "sololedger.importers",
         "type": "TESTS_IMPORT"
       },
       {
@@ -1743,6 +1858,16 @@
         "type": "CALLS"
       },
       {
+        "source": "route:POST /api/v1/receipts/{receipt_id}/link",
+        "target": "symbol:sync_checkpoint_from_ledger",
+        "type": "CALLS"
+      },
+      {
+        "source": "route:POST /api/v1/transactions/auto-process-cancellations",
+        "target": "symbol:sync_checkpoint_from_ledger",
+        "type": "CALLS"
+      },
+      {
         "source": "route:POST /api/v1/transactions/bulk-update",
         "target": "symbol:sync_checkpoint_from_ledger",
         "type": "CALLS"
@@ -1873,6 +1998,10 @@
         "sync_checkpoint_from_ledger"
       ],
       "GET /api/v1/receipts": [],
+      "GET /api/v1/receipts/{receipt_id}/file": [],
+      "POST /api/v1/receipts/{receipt_id}/link": [
+        "sync_checkpoint_from_ledger"
+      ],
       "POST /api/v1/merchants/verify": [],
       "GET /api/v1/merchants": [],
       "POST /api/v1/reconcile": [],
@@ -1909,6 +2038,9 @@
         "sync_checkpoint_from_ledger"
       ],
       "POST /api/v1/transactions/bulk-delete": [],
+      "POST /api/v1/transactions/auto-process-cancellations": [
+        "sync_checkpoint_from_ledger"
+      ],
       "DELETE /api/v1/transactions/{tx_id}": [],
       "PATCH /api/v1/transactions/{tx_id}": [
         "sync_checkpoint_from_ledger"
@@ -1961,6 +2093,13 @@
       "GET /personal": [],
       "GET /desktop-launch": [],
       "GET /manual": [],
+      "GET /manifest.json": [],
+      "GET /sw.js": [],
+      "GET /mobile-icon.svg": [],
+      "GET /mobile-icon.png": [],
+      "GET /mobile": [],
+      "GET /mobile/corporate": [],
+      "GET /mobile/personal": [],
       "GET /download/apk": []
     },
     "state_graph": {

@@ -14,8 +14,12 @@ class AppPreferences(context: Context) {
   private val lock = Any()
 
   var serverUrl: String
-    get() = prefs.getString("server_url", "") ?: ""
+    get() = prefs.getString("server_url", SoloLedgerCatalog.DEFAULT_CLOUD_SERVER_URL) ?: SoloLedgerCatalog.DEFAULT_CLOUD_SERVER_URL
     set(value) = prefs.edit().putString("server_url", SoloLedgerCatalog.normalizeServerUrl(value)).apply()
+
+  var activeCompany: String
+    get() = SoloLedgerCatalog.normalizeCompanyId(prefs.getString("active_company", "corporate"))
+    set(value) = prefs.edit().putString("active_company", SoloLedgerCatalog.normalizeCompanyId(value)).apply()
 
   var credential: String
     get() = prefs.getString("credential", "dev-sololedger-secret-key") ?: "dev-sololedger-secret-key"

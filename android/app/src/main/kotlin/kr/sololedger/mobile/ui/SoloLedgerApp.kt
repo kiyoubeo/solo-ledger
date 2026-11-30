@@ -76,6 +76,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.File
 import kr.sololedger.mobile.data.LedgerTransaction
+import kr.sololedger.mobile.data.PendingUnlinkedReceipt
 import kr.sololedger.mobile.data.ReceiptDetail
 import kr.sololedger.mobile.data.SoloLedgerCatalog
 import kr.sololedger.mobile.push.WooriPushListenerService
@@ -99,25 +100,48 @@ fun SoloLedgerAppScreen(vm: SoloLedgerViewModel = viewModel()) {
   }
   val currentTab = AppTab.entries[selectedTabIndex]
 
-  var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
-  var pendingAttachTxId by remember { mutableStateOf<Int?>(null) }
+  var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
+  var pendingAttachTxId by rememberSaveable { mutableStateOf<Int?>(null) }
+  var pendingCardHint by rememberSaveable { mutableStateOf("") }
+  var pendingPreMemo by rememberSaveable { mutableStateOf("") }
 
   val takePictureLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
-      val uri = pendingCameraUri
+      val uriStr = pendingCameraUriStr
       val txId = pendingAttachTxId
+      val cardHint = pendingCardHint.ifBlank { null }
+      val preMemo = pendingPreMemo.ifBlank { null }
+      pendingCameraUriStr = null
       pendingAttachTxId = null
-      if (success && uri != null) {
-        vm.uploadReceiptFromUri(uri, explicitTxId = txId, fallbackFileName = "camera_receipt.jpg")
+      pendingCardHint = ""
+      pendingPreMemo = ""
+      if (success && !uriStr.isNullOrBlank()) {
+        vm.uploadReceiptFromUri(
+          uri = Uri.parse(uriStr),
+          explicitTxId = txId,
+          fallbackFileName = "camera_receipt.jpg",
+          cardHint = cardHint,
+          manualMemo = preMemo,
+        )
       }
     }
 
   val pickReceiptLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
       val txId = pendingAttachTxId
+      val cardHint = pendingCardHint.ifBlank { null }
+      val preMemo = pendingPreMemo.ifBlank { null }
       pendingAttachTxId = null
+      pendingCardHint = ""
+      pendingPreMemo = ""
       if (uri != null) {
-        vm.uploadReceiptFromUri(uri, explicitTxId = txId, fallbackFileName = "mobile_receipt.jpg")
+        vm.uploadReceiptFromUri(
+          uri = uri,
+          explicitTxId = txId,
+          fallbackFileName = "mobile_receipt.jpg",
+          cardHint = cardHint,
+          manualMemo = preMemo,
+        )
       }
     }
 
@@ -128,18 +152,30 @@ fun SoloLedgerAppScreen(vm: SoloLedgerViewModel = viewModel()) {
       }
     }
 
-  fun startCameraCapture(forTxId: Int? = null) {
-    pendingAttachTxId = forTxId
-    val dir = File(context.cacheDir, "camera").apply { mkdirs() }
-    val photoFile = File(dir, "receipt_${System.currentTimeMillis()}.jpg")
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
-    pendingCameraUri = uri
-    takePictureLauncher.launch(uri)
+  fun startCameraCapture(forTxId: Int? = null, cardHint: String = "", memo: String = "") {
+    runCatching {
+      pendingAttachTxId = forTxId
+      pendingCardHint = cardHint.trim()
+      pendingPreMemo = memo.trim()
+      val dir = File(context.cacheDir, "camera").apply { mkdirs() }
+      val photoFile = File(dir, "receipt_${System.currentTimeMillis()}.jpg")
+      val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photoFile)
+      pendingCameraUriStr = uri.toString()
+      takePictureLauncher.launch(uri)
+    }.onFailure { err ->
+      vm.showClientError("카메라 앱을 실행할 수 없습니다: ${err.message}")
+    }
   }
 
-  fun startFileReceiptPicker(forTxId: Int? = null) {
-    pendingAttachTxId = forTxId
-    pickReceiptLauncher.launch(arrayOf("image/*", "application/pdf"))
+  fun startFileReceiptPicker(forTxId: Int? = null, cardHint: String = "", memo: String = "") {
+    runCatching {
+      pendingAttachTxId = forTxId
+      pendingCardHint = cardHint.trim()
+      pendingPreMemo = memo.trim()
+      pickReceiptLauncher.launch(arrayOf("image/*", "application/pdf"))
+    }.onFailure { err ->
+      vm.showClientError("파일 선택기를 열 수 없습니다: ${err.message}")
+    }
   }
 
   LaunchedEffect(state.pendingShareArtifact) {
@@ -153,12 +189,17 @@ fun SoloLedgerAppScreen(vm: SoloLedgerViewModel = viewModel()) {
       TopAppBar(
         title = {
           Column {
-            Text("SoloLedger 법인원장", fontWeight = FontWeight.Bold)
+            Text(
+              "SoloLedger · ${SoloLedgerCatalog.companyDisplayName(state.activeCompany)}",
+              fontWeight = FontWeight.Bold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
             Text(
               text =
-                if (state.isConnected) "🟢 서버 연결됨 (${state.serverUrl})"
+                if (state.isConnected) "🟢 연결됨 (${state.serverUrl})"
                 else if (state.serverUrl.isBlank()) "⚪ 서버 미설정 — [설정·보안]에서 연결해 주세요"
-                else "🟠 연결 확인 필요 (${state.serverUrl})",
+                else "🟠 인증·연결 확인 필요 (${state.serverUrl})",
               style = MaterialTheme.typography.labelSmall,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis,
@@ -196,6 +237,24 @@ fun SoloLedgerAppScreen(vm: SoloLedgerViewModel = viewModel()) {
           .fillMaxSize()
           .padding(innerPadding)
     ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FilterChip(
+          selected = state.activeCompany == "corporate",
+          onClick = { vm.switchCompany("corporate") },
+          label = { Text("🏢 법인 · 디자인도하다", fontWeight = FontWeight.Bold) },
+          modifier = Modifier.weight(1f),
+        )
+        FilterChip(
+          selected = state.activeCompany == "personal",
+          onClick = { vm.switchCompany("personal") },
+          label = { Text("🧑 개인 · 이스케이프디", fontWeight = FontWeight.Bold) },
+          modifier = Modifier.weight(1f),
+        )
+      }
+
       if (state.isLoading) {
         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
       }
@@ -240,8 +299,9 @@ fun SoloLedgerAppScreen(vm: SoloLedgerViewModel = viewModel()) {
         AppTab.CAPTURE ->
           CaptureUploadTab(
             state = state,
-            onTakePhoto = { startCameraCapture(null) },
-            onPickReceipt = { startFileReceiptPicker(null) },
+            onTakePhoto = { card, memo -> startCameraCapture(null, card, memo) },
+            onPickReceipt = { card, memo -> startFileReceiptPicker(null, card, memo) },
+            onOpenPendingLink = { item -> vm.openPendingReceiptLinkDialog(item) },
             onPickExcelCsv = {
               pickExcelCsvLauncher.launch(
                 arrayOf(
@@ -298,6 +358,27 @@ fun SoloLedgerAppScreen(vm: SoloLedgerViewModel = viewModel()) {
       },
       onAttachCamera = { startCameraCapture(forTxId = detail.txId) },
       onAttachFile = { startFileReceiptPicker(forTxId = detail.txId) },
+    )
+  }
+
+  state.activePendingReceipt?.let { pending ->
+    PendingReceiptLinkDialog(
+      item = pending,
+      previewBitmap = state.activePendingBitmap,
+      recentTransactions = state.summary?.transactions.orEmpty().take(50),
+      defaultCardHint = state.wooriCardHint,
+      onDismiss = { vm.closePendingReceiptLinkDialog() },
+      onConfirm = { txId, merchant, amount, card4, accCode, memo ->
+        vm.confirmPendingReceiptLink(
+          receiptId = pending.receiptId,
+          explicitTxId = txId,
+          merchantName = merchant,
+          totalAmount = amount,
+          cardLast4 = card4,
+          accountCode = accCode,
+          memo = memo,
+        )
+      },
     )
   }
 }
@@ -554,11 +635,15 @@ private fun MetricCard(
 @Composable
 private fun CaptureUploadTab(
   state: SoloLedgerUiState,
-  onTakePhoto: () -> Unit,
-  onPickReceipt: () -> Unit,
+  onTakePhoto: (cardHint: String, memo: String) -> Unit,
+  onPickReceipt: (cardHint: String, memo: String) -> Unit,
+  onOpenPendingLink: (PendingUnlinkedReceipt) -> Unit,
   onPickExcelCsv: () -> Unit,
   onFlushQueue: () -> Unit,
 ) {
+  var captureCardHint by rememberSaveable { mutableStateOf("") }
+  var capturePreMemo by rememberSaveable { mutableStateOf("") }
+
   Column(
     modifier =
       Modifier
@@ -569,17 +654,93 @@ private fun CaptureUploadTab(
   ) {
     Card(modifier = Modifier.fillMaxWidth()) {
       Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("📷 종이 영수증 · 모바일 명세서 등록", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Text(
-          "촬영한 사진은 자동으로 고해상도 압축(JPEG) 후 사무실 서버의 Vision OCR로 전송되어 가맹점·금액·사업자번호 추출 및 기존 전표 자동 매칭까지 처리됩니다.",
+          "📷 종이 영수증 · 모바일 명세서 등록 (${SoloLedgerCatalog.companyDisplayName(state.activeCompany)})",
+          style = MaterialTheme.typography.titleMedium,
+          fontWeight = FontWeight.Bold,
+        )
+        Text(
+          "촬영 사진은 EXIF 회전 보정 및 고선명 JPEG 압축 후 서버로 전송되어 가맹점·금액·사업자번호·카드번호 추출 및 전표 자동 매칭까지 처리됩니다.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(onClick = onTakePhoto, modifier = Modifier.fillMaxWidth().height(50.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedTextField(
+            value = captureCardHint,
+            onValueChange = { captureCardHint = it.take(4) },
+            label = { Text("카드 뒷4자리(선택)") },
+            placeholder = { Text("예: 6534") },
+            singleLine = true,
+            modifier = Modifier.weight(0.45f),
+          )
+          OutlinedTextField(
+            value = capturePreMemo,
+            onValueChange = { capturePreMemo = it },
+            label = { Text("사전 적요·참석자(선택)") },
+            placeholder = { Text("예: 김대표 미팅") },
+            singleLine = true,
+            modifier = Modifier.weight(0.55f),
+          )
+        }
+        Button(
+          onClick = { onTakePhoto(captureCardHint, capturePreMemo) },
+          modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) {
           Text("📷 카메라로 영수증 바로 촬영", fontWeight = FontWeight.Bold)
         }
-        OutlinedButton(onClick = onPickReceipt, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+        OutlinedButton(
+          onClick = { onPickReceipt(captureCardHint, capturePreMemo) },
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
           Text("🖼️ 갤러리 캡처본 · PDF 영수증 선택")
+        }
+      }
+    }
+
+    if (state.unlinkedReceipts.isNotEmpty()) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFFBEB)),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            "⏳ 수동 금액 입력 · 전표 연결 대기 (${state.unlinkedReceipts.size}건)",
+            fontWeight = FontWeight.Bold,
+            color = Color(0xFF92400E),
+          )
+          Text(
+            "OCR 미설정 또는 금액 미인식 시 0원 가짜 전표를 만들지 않고 사진만 안전하게 보관했습니다. 터치하여 확정해 주세요.",
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFF92400E),
+          )
+          state.unlinkedReceipts.forEach { rec ->
+            Row(
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Color.White)
+                  .padding(horizontal = 10.dp, vertical = 8.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  "#${rec.receiptId} · ${rec.archivedFileName}",
+                  style = MaterialTheme.typography.bodySmall,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+                if (rec.createdAt.isNotBlank()) {
+                  Text(rec.createdAt.take(16), style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                }
+              }
+              Button(onClick = { onOpenPendingLink(rec) }) {
+                Text("확정·연결")
+              }
+            }
+          }
         }
       }
     }
@@ -923,12 +1084,18 @@ private fun SettingsSecurityTab(
   ) {
     Card(modifier = Modifier.fillMaxWidth()) {
       Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("🖥️ 사무실 PC SoloLedger 서버 연결", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("☁️ SoloLedger 클라우드 본프로그램 서버 연결", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        OutlinedButton(
+          onClick = { urlInput = SoloLedgerCatalog.DEFAULT_CLOUD_SERVER_URL },
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Text("☁️ Cloud Run 본프로그램 기본 주소 자동 입력")
+        }
         OutlinedTextField(
           value = urlInput,
           onValueChange = { urlInput = it },
-          label = { Text("서버 주소 (Tailscale VPN 또는 사내 IP)") },
-          placeholder = { Text("예: http://100.64.0.10:8000") },
+          label = { Text("서버 주소 (Cloud Run 본프로그램 또는 디버깅 IP)") },
+          placeholder = { Text("예: ${SoloLedgerCatalog.DEFAULT_CLOUD_SERVER_URL}") },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
         )
@@ -1244,4 +1411,170 @@ private fun shareExportedFile(context: Context, artifact: ShareableExportArtifac
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
   context.startActivity(chooser)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PendingReceiptLinkDialog(
+  item: PendingUnlinkedReceipt,
+  previewBitmap: android.graphics.Bitmap?,
+  recentTransactions: List<LedgerTransaction>,
+  defaultCardHint: String,
+  onDismiss: () -> Unit,
+  onConfirm: (
+    explicitTxId: Int?,
+    merchantName: String?,
+    totalAmount: Long?,
+    cardLast4: String?,
+    accountCode: String?,
+    memo: String?,
+  ) -> Unit,
+) {
+  var linkMode by remember { mutableStateOf("MANUAL") }
+  var selectedTxId by remember { mutableStateOf(recentTransactions.firstOrNull()?.txId) }
+  var merchantInput by remember { mutableStateOf("") }
+  var amountInput by remember { mutableStateOf("") }
+  var cardInput by remember { mutableStateOf(defaultCardHint) }
+  var accountCode by remember { mutableStateOf("830") }
+  var memoInput by remember { mutableStateOf("") }
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    Surface(
+      shape = RoundedCornerShape(16.dp),
+      modifier = Modifier.fillMaxWidth(0.95f).heightIn(max = 700.dp),
+    ) {
+      Column(
+        modifier =
+          Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("⏳ 영수증 #${item.receiptId} 전표 확정", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+          TextButton(onClick = onDismiss) { Text("닫기") }
+        }
+
+        if (previewBitmap != null) {
+          Image(
+            bitmap = previewBitmap.asImageBitmap(),
+            contentDescription = "보류 영수증 미리보기",
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(8.dp)),
+          )
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          FilterChip(
+            selected = linkMode == "MANUAL",
+            onClick = { linkMode = "MANUAL" },
+            label = { Text("✏️ 가맹점·금액 직접 입력") },
+          )
+          FilterChip(
+            selected = linkMode == "EXISTING",
+            onClick = { linkMode = "EXISTING" },
+            label = { Text("🔗 기존 전표에 연결") },
+          )
+        }
+
+        if (linkMode == "MANUAL") {
+          OutlinedTextField(
+            value = merchantInput,
+            onValueChange = { merchantInput = it },
+            label = { Text("가맹점명 (필수)") },
+            placeholder = { Text("예: 스타벅스 역삼점 / 이마트") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+              value = amountInput,
+              onValueChange = { amountInput = it.filter { ch -> ch.isDigit() } },
+              label = { Text("결제 금액(원, 필수)") },
+              keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+              singleLine = true,
+              modifier = Modifier.weight(0.6f),
+            )
+            OutlinedTextField(
+              value = cardInput,
+              onValueChange = { cardInput = it.take(4) },
+              label = { Text("카드 뒷4자리") },
+              singleLine = true,
+              modifier = Modifier.weight(0.4f),
+            )
+          }
+        } else {
+          if (recentTransactions.isEmpty()) {
+            Text("연결 가능한 기존 전표가 없습니다. [직접 입력] 모드를 사용해 주세요.", style = MaterialTheme.typography.bodySmall)
+          } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              recentTransactions.take(12).forEach { tx ->
+                FilterChip(
+                  selected = selectedTxId == tx.txId,
+                  onClick = { selectedTxId = tx.txId },
+                  label = {
+                    Text(
+                      "#${tx.txId} ${tx.rawMerchantName} (${SoloLedgerCatalog.formatKrw(tx.totalAmount)})",
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  },
+                  modifier = Modifier.fillMaxWidth(),
+                )
+              }
+            }
+          }
+        }
+
+        Text("회계 계정과목 선택", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          SoloLedgerCatalog.accounts.forEach { opt ->
+            FilterChip(
+              selected = accountCode == opt.code,
+              onClick = { accountCode = opt.code },
+              label = { Text(opt.label, style = MaterialTheme.typography.labelSmall) },
+            )
+          }
+        }
+
+        OutlinedTextField(
+          value = memoInput,
+          onValueChange = { memoInput = it },
+          label = { Text("적요 · 참석자 · 품목명") },
+          modifier = Modifier.fillMaxWidth(),
+        )
+
+        Button(
+          onClick = {
+            if (linkMode == "EXISTING") {
+              onConfirm(selectedTxId, null, null, null, accountCode, memoInput.ifBlank { null })
+            } else {
+              onConfirm(
+                null,
+                merchantInput.trim(),
+                amountInput.toLongOrNull(),
+                cardInput.trim().ifBlank { null },
+                accountCode,
+                memoInput.ifBlank { null },
+              )
+            }
+          },
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+          Text("✅ 영수증 전표 확정하기", fontWeight = FontWeight.Bold)
+        }
+      }
+    }
+  }
 }

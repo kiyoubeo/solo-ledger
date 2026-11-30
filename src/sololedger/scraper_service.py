@@ -52,6 +52,7 @@ from sololedger.nts_client import validate_biz_reg_no_checksum
 from sololedger.reconciler import (
     _PG_OR_BARE_MERCHANT_RE,
     _merchant_similarity_rank,
+    auto_process_negative_cancellations,
     choose_preferred_merchant_name,
     normalize_merchant_display_name,
     reconcile_single_item,
@@ -2837,6 +2838,8 @@ def reconcile_scraped_ecommerce_orders(
 
     # Deduplicate updated_tx_ids preserving order
     dedup_updated = list(dict.fromkeys(updated_tx_ids))
+    if dedup_updated:
+        auto_process_negative_cancellations(cursor)
     return {
         "status": "matched",
         "parsed_orders_count": len(primary_entries) or len(order_rows),
@@ -4081,6 +4084,7 @@ def ingest_scraped_payload(
             for wid in wow_ids:
                 if wid not in upd_ids:
                     upd_ids.append(wid)
+        cancel_res = auto_process_negative_cancellations(cursor)
         slip_res = (
             generate_electronic_slips_for_ledger(cursor, archive_dir=archive_dir)
             if auto_generate_slips
@@ -4095,6 +4099,7 @@ def ingest_scraped_payload(
             "created_orders": int(ecom_res.get("created_count") or 0),
             "wow_membership_matched": wow_matched_count,
             "updated_tx_ids": upd_ids,
+            "auto_canceled_summary": cancel_res,
             "generated_statements_count": len(upd_ids),
             "generated_slips_count": slip_res["generated_slips_count"],
         }
@@ -4204,6 +4209,7 @@ def ingest_scraped_payload(
     dedup_res = deduplicate_ledger_transactions(
         cursor, archive_dir=archive_dir, auto_generate_slips=auto_generate_slips
     )
+    cancel_res = auto_process_negative_cancellations(cursor)
     slip_res = (
         generate_electronic_slips_for_ledger(cursor, archive_dir=archive_dir)
         if auto_generate_slips
@@ -4219,6 +4225,7 @@ def ingest_scraped_payload(
         "skipped_personal_count": skipped_personal_count,
         "deduplicated_count": dedup_res["merged_count"],
         "stage_breakdown": stage_counts,
+        "auto_canceled_summary": cancel_res,
         "generated_slips_count": slip_res["generated_slips_count"]
         + dedup_res["regenerated_slips_count"],
     }

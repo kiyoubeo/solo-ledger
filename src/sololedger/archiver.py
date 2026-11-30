@@ -23,7 +23,48 @@ def _guess_content_type(filename: str) -> str:
         return "image/gif"
     if ext == ".webp":
         return "image/webp"
+    if ext in (".heic", ".heif"):
+        return "image/heic"
     return "image/jpeg"
+
+
+def detect_receipt_mime_type(content: bytes, filename: str = "receipt.jpg") -> str:
+    """Detect receipt MIME type from binary magic bytes first, falling back to file extension."""
+    if content:
+        if content.startswith(b"\x89PNG\r\n\x1a\n") or content.startswith(b"\x89PNG"):
+            return "image/png"
+        if content.startswith(b"\xff\xd8"):
+            return "image/jpeg"
+        if content.startswith((b"GIF87a", b"GIF89a", b"GIF8")):
+            return "image/gif"
+        if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+            return "image/webp"
+        if content.startswith(b"%PDF"):
+            return "application/pdf"
+        if len(content) >= 12 and content[4:8] == b"ftyp":
+            brand = content[8:12].lower()
+            if brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1", b"heif"):
+                return "image/heic"
+        head_lower = content[:160].lstrip().lower()
+        if head_lower.startswith((b"<!doctype html", b"<html")):
+            return "text/html; charset=utf-8"
+    return _guess_content_type(filename)
+
+
+def build_pending_archived_filename(
+    original_file_name: str = "receipt.jpg",
+    file_hash_sha256: str = "",
+    uploaded_at: Optional[str] = None,
+) -> str:
+    """Build safe archive filename for an unlinked receipt awaiting manual confirmation."""
+    digits_only = re.sub(r"\D", "", uploaded_at or "")
+    ymd = digits_only[:8] if len(digits_only) >= 8 else "00000000"
+    hms = digits_only[8:14] if len(digits_only) >= 14 else "000000"
+    ext = Path(original_file_name or "receipt.jpg").suffix.lower()
+    if not ext or not re.fullmatch(r"\.[a-z0-9]{2,5}", ext):
+        ext = ".jpg"
+    short_hash = (file_hash_sha256 or "pending")[:8]
+    return f"보류영수증_{ymd}_{hms}_{short_hash}{ext}"
 
 
 class DuplicateReceiptError(ValueError):
@@ -156,11 +197,11 @@ def save_receipt_files(
     if active_storage is not None and (
         storage is not None or active_storage.backend_name == "gcs"
     ):
-        norm_mime = _guess_content_type(archived_file_name)
+        norm_mime = detect_receipt_mime_type(content, archived_file_name)
         active_storage.put_bytes(
             f"original/{safe_orig_name}",
             content,
-            content_type=_guess_content_type(safe_orig_name),
+            content_type=detect_receipt_mime_type(content, safe_orig_name),
         )
         active_storage.put_bytes(
             f"normalized/{archived_file_name}",

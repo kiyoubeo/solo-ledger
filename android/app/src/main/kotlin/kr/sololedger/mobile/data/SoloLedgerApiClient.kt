@@ -40,6 +40,7 @@ class SoloLedgerApiClient(private val prefs: AppPreferences) {
       conn.setRequestProperty("Authorization", "Bearer $token")
       conn.setRequestProperty("X-API-Key", token)
     }
+    conn.setRequestProperty("X-SoloLedger-Company", prefs.activeCompany)
     return conn
   }
 
@@ -326,16 +327,79 @@ class SoloLedgerApiClient(private val prefs: AppPreferences) {
     fileName: String,
     base64Content: String,
     explicitTxId: Int? = null,
+    cardLast4: String? = null,
+    manualMemo: String? = null,
   ): JSONObject =
     withContext(Dispatchers.IO) {
       val payload =
         JSONObject().apply {
           put("file_name", fileName)
           put("file_content_b64", base64Content)
-          put("source_channel", "WEB_UPLOAD")
+          put("source_channel", "ANDROID_APP")
           if (explicitTxId != null) put("tx_id", explicitTxId)
+          if (!cardLast4.isNullOrBlank()) put("card_last4", cardLast4.trim())
+          if (!manualMemo.isNullOrBlank()) put("manual_memo", manualMemo.trim())
         }
       requestJson("/api/v1/receipts/upload", method = "POST", body = payload, timeoutMs = 60_000)
+    }
+
+  suspend fun fetchUnlinkedReceipts(): List<PendingUnlinkedReceipt> =
+    withContext(Dispatchers.IO) {
+      val json = requestJson("/api/v1/receipts?unlinked_only=true")
+      val arr = json.optJSONArray("items") ?: return@withContext emptyList()
+      val out = ArrayList<PendingUnlinkedReceipt>(arr.length())
+      for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        val rid = o.optInt("receipt_id", 0)
+        if (rid <= 0) continue
+        out.add(
+          PendingUnlinkedReceipt(
+            receiptId = rid,
+            archivedFileName = o.optString("archived_file_name", "receipt.jpg"),
+            createdAt = o.optString("created_at", ""),
+            receiptFileUrl = o.optString("receipt_file_url", "/api/v1/receipts/$rid/file"),
+          )
+        )
+      }
+      out
+    }
+
+  suspend fun fetchPendingReceiptImageBytes(receiptId: Int): ByteArray? =
+    withContext(Dispatchers.IO) {
+      val conn = openConnection("/api/v1/receipts/$receiptId/file", "GET", timeoutMs = 20_000)
+      try {
+        if (conn.responseCode in 200..299) {
+          conn.inputStream.use { it.readBytes() }
+        } else {
+          null
+        }
+      } catch (_: Exception) {
+        null
+      } finally {
+        conn.disconnect()
+      }
+    }
+
+  suspend fun linkPendingReceipt(
+    receiptId: Int,
+    explicitTxId: Int? = null,
+    merchantName: String? = null,
+    totalAmount: Long? = null,
+    cardLast4: String? = null,
+    accountCode: String? = null,
+    counterpartyInfo: String? = null,
+  ): JSONObject =
+    withContext(Dispatchers.IO) {
+      val payload =
+        JSONObject().apply {
+          if (explicitTxId != null) put("tx_id", explicitTxId)
+          if (!merchantName.isNullOrBlank()) put("merchant_name", merchantName.trim())
+          if (totalAmount != null && totalAmount > 0L) put("total_amount", totalAmount)
+          if (!cardLast4.isNullOrBlank()) put("card_last4", cardLast4.trim())
+          if (!accountCode.isNullOrBlank()) put("account_code", accountCode.trim())
+          if (!counterpartyInfo.isNullOrBlank()) put("counterparty_info", counterpartyInfo.trim())
+        }
+      requestJson("/api/v1/receipts/$receiptId/link", method = "POST", body = payload, timeoutMs = 45_000)
     }
 
   suspend fun importCardStatementBase64(base64Content: String): JSONObject =

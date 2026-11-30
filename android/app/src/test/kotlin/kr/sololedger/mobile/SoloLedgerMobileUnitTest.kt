@@ -42,6 +42,13 @@ class SoloLedgerMobileUnitTest {
     assertEquals("http://100.64.0.10:8000", SoloLedgerCatalog.normalizeServerUrl("100.64.0.10:8000/"))
     assertEquals("https://ledger.example.com", SoloLedgerCatalog.normalizeServerUrl("https://ledger.example.com/"))
     assertEquals("", SoloLedgerCatalog.normalizeServerUrl("   "))
+    assertTrue(SoloLedgerCatalog.DEFAULT_CLOUD_SERVER_URL.startsWith("https://"))
+    assertEquals("personal", SoloLedgerCatalog.normalizeCompanyId("personal"))
+    assertEquals("personal", SoloLedgerCatalog.normalizeCompanyId("이스케이프디"))
+    assertEquals("corporate", SoloLedgerCatalog.normalizeCompanyId("corporate"))
+    assertEquals("corporate", SoloLedgerCatalog.normalizeCompanyId(null))
+    assertTrue(SoloLedgerCatalog.companyDisplayName("personal").contains("이스케이프디"))
+    assertTrue(SoloLedgerCatalog.companyDisplayName("corporate").contains("디자인도하다"))
   }
 
   @Test

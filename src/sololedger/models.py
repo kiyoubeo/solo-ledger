@@ -110,6 +110,7 @@ class OcrExtractionResult(BaseModel):
     biz_reg_no: Optional[str] = None
     merchant_name: str = "미상가맹점"
     approval_no: Optional[str] = None
+    card_last4: Optional[str] = None
     transacted_at: str
     total_amount: int
     supply_value: Optional[int] = None
@@ -124,10 +125,57 @@ class ReceiptUploadRequest(BaseModel):
 
     file_name: str = Field(default="receipt.jpg", description="Original file name")
     file_content_b64: str = Field(..., description="Base64-encoded image or PDF content")
-    source_channel: str = Field(default="WEB_UPLOAD", description="TELEGRAM_BOT or WEB_UPLOAD")
+    source_channel: str = Field(
+        default="WEB_UPLOAD",
+        description="TELEGRAM_BOT, WEB_UPLOAD, ANDROID_APP, or IOS_PWA",
+    )
     tx_id: Optional[int] = Field(default=None, description="Optional explicit transaction ID")
+    card_last4: Optional[str] = Field(
+        default=None, description="Optional payment card last 4 digits hint"
+    )
+    manual_merchant_name: Optional[str] = Field(
+        default=None, description="Optional manual merchant name when OCR is unavailable"
+    )
+    manual_total_amount: Optional[int] = Field(
+        default=None, description="Optional manual payment amount (>0) when OCR is unavailable"
+    )
+    manual_transacted_at: Optional[str] = Field(
+        default=None, description="Optional manual transaction datetime (YYYY-MM-DD HH:MM:SS)"
+    )
+    manual_account_code: Optional[str] = Field(
+        default=None, description="Optional manual accounting code (e.g. 811, 813, 830)"
+    )
+    manual_memo: Optional[str] = Field(
+        default=None, description="Optional manual memo, attendee, or item summary"
+    )
     ocr_override: Optional[OcrExtractionResult] = Field(
         default=None, description="Optional pre-parsed OCR payload"
+    )
+
+
+class ReceiptLinkRequest(BaseModel):
+    """Request payload for linking a pending unlinked receipt to an existing or manual transaction."""
+
+    tx_id: Optional[int] = Field(
+        default=None, description="Existing card_transactions.tx_id to attach this receipt to"
+    )
+    merchant_name: Optional[str] = Field(
+        default=None, description="Manual merchant name when creating/reconciling a transaction"
+    )
+    total_amount: Optional[int] = Field(
+        default=None, description="Manual payment amount (>0) when creating/reconciling"
+    )
+    transacted_at: Optional[str] = Field(
+        default=None, description="Transaction datetime (YYYY-MM-DD HH:MM:SS)"
+    )
+    card_last4: Optional[str] = Field(default=None, description="Card last 4 digits")
+    biz_reg_no: Optional[str] = Field(default=None, description="Optional 10-digit biz reg no")
+    approval_no: Optional[str] = Field(default=None, description="Optional card approval no")
+    account_code: Optional[str] = Field(
+        default=None, description="Optional target account code (e.g. 811, 813, 830)"
+    )
+    counterparty_info: Optional[str] = Field(
+        default=None, description="Optional item summary or meeting attendee memo"
     )
 
 
@@ -201,6 +249,32 @@ class BulkTransactionDeleteRequest(BaseModel):
     """Request payload for deleting test, duplicate, or invalid transactions."""
 
     tx_ids: List[int] = Field(..., min_length=1, description="Transaction IDs to delete")
+
+
+class AutoProcessCancellationsRequest(BaseModel):
+    """Request payload for automatically matching and classifying negative ('- 금액') card cancellations."""
+
+    year_month: Optional[str] = Field(
+        default=None,
+        description="Optional YYYYMM target month filter (None or 'ALL' scans all periods)",
+    )
+    unmatched_fallback_policy: str = Field(
+        default="auto_offset",
+        description=(
+            "Policy for unclassified 999 pairs or standalone refunds without a classified counterpart: "
+            "'auto_offset' (830 소모품비 상계), 'exclude_900' (900 경비제외 상계), or 'matched_only'"
+        ),
+    )
+    lookback_days: int = Field(
+        default=180,
+        ge=1,
+        le=730,
+        description="Maximum days prior to search for original positive approval transactions",
+    )
+    force_resync: bool = Field(
+        default=False,
+        description="Re-synchronize already auto-processed unexported negative cancellation rows",
+    )
 
 
 class NasBackupRequest(BaseModel):

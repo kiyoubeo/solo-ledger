@@ -20,7 +20,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from sololedger import __version__
-from sololedger.archiver import DuplicateReceiptError, build_receipt_print_title
+from sololedger.archiver import (
+    DuplicateReceiptError,
+    build_receipt_print_title,
+    detect_receipt_mime_type,
+)
 from sololedger.audit_graph import run_pre_export_tax_audit
 from sololedger.bq_graph_exporter import (
     export_ledger_graph_to_bigquery,
@@ -83,8 +87,16 @@ from sololedger.merchant_service import (
     apply_merchant_tax_status_to_ledger,
     get_or_verify_merchant,
 )
+from sololedger.mobile_pwa import (
+    build_pwa_icon_png,
+    build_pwa_icon_svg,
+    build_pwa_manifest_dict,
+    build_pwa_service_worker_js,
+    render_mobile_pwa_html,
+)
 from sololedger.models import (
     AppPushWebhookPayload,
+    AutoProcessCancellationsRequest,
     BigQueryGraphExportRequest,
     BigQueryProvisionRequest,
     BulkTransactionDeleteRequest,
@@ -97,6 +109,7 @@ from sololedger.models import (
     MerchantVerifyRequest,
     MobileLoginRequest,
     NasBackupRequest,
+    ReceiptLinkRequest,
     ReceiptUploadRequest,
     ReconcileBatchRequest,
     SmsWebhookPayload,
@@ -108,9 +121,14 @@ from sololedger.models import (
 )
 from sololedger.nas_sync import sync_to_nas
 from sololedger.notifier import send_telegram_memo_prompt
-from sololedger.ocr_engine import process_and_link_receipt
+from sololedger.ocr_engine import link_pending_receipt_to_ledger, process_and_link_receipt
 from sololedger.phone_adb import import_phone_sms_to_ledger
-from sololedger.reconciler import reconcile_single_item
+from sololedger.reconciler import (
+    auto_process_negative_cancellations,
+    cancel_matching_draft_for_realtime_sms,
+    reconcile_single_item,
+    sync_linked_negative_cancellations_for_tx,
+)
 from sololedger.scraper_service import (
     SUPPORTED_SCRAPER_TARGETS,
     auto_crawl_coupang_orders,
@@ -201,9 +219,32 @@ async def lifespan(app: FastAPI):
             restore_all_companies_from_storage()
         except Exception:
             pass
+    any_startup_cancel_fixed = False
     for cid in COMPANY_IDS:
         with company_scope(cid):
             init_db()
+            if settings.cloud_mode:
+                conn_s = get_connection()
+                try:
+                    cur_s = conn_s.cursor()
+                    c_res = auto_process_negative_cancellations(cur_s)
+                    if int(c_res.get("updated_total_count") or 0) > 0:
+                        conn_s.commit()
+                        any_startup_cancel_fixed = True
+                except Exception:
+                    pass
+                finally:
+                    conn_s.close()
+    if (
+        any_startup_cancel_fixed
+        and settings.cloud_mode
+        and settings.storage_backend_type == "gcs"
+        and settings.gcs_bucket
+    ):
+        try:
+            backup_all_companies_to_storage(include_dated=False)
+        except Exception:
+            pass
     watcher_task: Optional[asyncio.Task] = None
     if not settings.cloud_mode:
         watcher_task = asyncio.create_task(_background_email_watcher_loop())
@@ -314,9 +355,9 @@ def _has_valid_auth(
 def _resolve_request_company_id(request: Request) -> str:
     """Resolve active company ('corporate' 디자인도하다 or 'personal' 이스케이프디) from path, query, or header."""
     path_lower = (request.url.path or "").rstrip("/").lower()
-    if path_lower in ("/dashboard/personal", "/personal"):
+    if path_lower in ("/dashboard/personal", "/personal", "/mobile/personal"):
         return "personal"
-    if path_lower in ("/dashboard/corporate", "/corporate"):
+    if path_lower in ("/dashboard/corporate", "/corporate", "/mobile/corporate"):
         return "corporate"
     raw_q = request.query_params.get("company")
     if raw_q is not None and str(raw_q).strip():
@@ -627,7 +668,22 @@ async def receive_card_sms_webhook(
         supply_value, vat_amount = calculate_supply_and_vat(
             parsed.total_amount, rule_result["vat_deduction_type"]
         )
-        status_code = "CANCELED" if parsed.is_cancel else "SMS_ONLY"
+        canceled_orig_id: Optional[int] = None
+        if parsed.is_cancel:
+            cancel_match = cancel_matching_draft_for_realtime_sms(
+                cursor,
+                card_last4=parsed.card_last4,
+                cancel_amount=parsed.total_amount,
+                raw_merchant_name=parsed.raw_merchant_name,
+                approval_no=parsed.approval_no,
+                transacted_at=parsed.transacted_at,
+            )
+            canceled_orig_id = cancel_match["canceled_draft_tx_id"]
+            status_code = (
+                "SMS_ONLY" if cancel_match["should_record_active_offset"] else "CANCELED"
+            )
+        else:
+            status_code = "SMS_ONLY"
 
         cursor.execute(
             """
@@ -666,6 +722,19 @@ async def receive_card_sms_webhook(
                     else None
                 ),
             )
+        elif status_code == "SMS_ONLY":
+            auto_process_negative_cancellations(cursor)
+            cursor.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_id,))
+            refreshed = cursor.fetchone()
+            if refreshed is not None:
+                rule_result = {
+                    "account_code": refreshed["account_code"],
+                    "account_name": refreshed["account_name"],
+                    "vat_deduction_type": refreshed["vat_deduction_type"],
+                    "non_deduct_reason": refreshed["non_deduct_reason"],
+                    "is_vehicle_expense": bool(refreshed["is_vehicle_expense"]),
+                    "require_memo_prompt": False,
+                }
         conn.commit()
 
         if rule_result["require_memo_prompt"] and not parsed.is_cancel:
@@ -685,6 +754,7 @@ async def receive_card_sms_webhook(
                 wf["is_vehicle_expense"] if wf else rule_result["is_vehicle_expense"]
             ),
             "reconcile_status": status_code,
+            "canceled_original_tx_id": canceled_orig_id,
             "workflow_status": wf["status"] if wf else "CANCELED",
             "workflow_nodes": wf["visited_nodes"] if wf else [],
             "checkpoint_id": wf["checkpoint_id"] if wf else None,
@@ -742,7 +812,22 @@ async def receive_card_app_push_webhook(
         supply_value, vat_amount = calculate_supply_and_vat(
             parsed.total_amount, rule_result["vat_deduction_type"]
         )
-        status_code = "CANCELED" if parsed.is_cancel else "SMS_ONLY"
+        canceled_orig_id: Optional[int] = None
+        if parsed.is_cancel:
+            cancel_match = cancel_matching_draft_for_realtime_sms(
+                cursor,
+                card_last4=parsed.card_last4,
+                cancel_amount=parsed.total_amount,
+                raw_merchant_name=parsed.raw_merchant_name,
+                approval_no=parsed.approval_no,
+                transacted_at=parsed.transacted_at,
+            )
+            canceled_orig_id = cancel_match["canceled_draft_tx_id"]
+            status_code = (
+                "SMS_ONLY" if cancel_match["should_record_active_offset"] else "CANCELED"
+            )
+        else:
+            status_code = "SMS_ONLY"
 
         cursor.execute(
             """
@@ -781,6 +866,19 @@ async def receive_card_app_push_webhook(
                     else None
                 ),
             )
+        elif status_code == "SMS_ONLY":
+            auto_process_negative_cancellations(cursor)
+            cursor.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_id,))
+            refreshed = cursor.fetchone()
+            if refreshed is not None:
+                rule_result = {
+                    "account_code": refreshed["account_code"],
+                    "account_name": refreshed["account_name"],
+                    "vat_deduction_type": refreshed["vat_deduction_type"],
+                    "non_deduct_reason": refreshed["non_deduct_reason"],
+                    "is_vehicle_expense": bool(refreshed["is_vehicle_expense"]),
+                    "require_memo_prompt": False,
+                }
         conn.commit()
 
         if rule_result["require_memo_prompt"] and not parsed.is_cancel:
@@ -801,6 +899,7 @@ async def receive_card_app_push_webhook(
                 wf["is_vehicle_expense"] if wf else rule_result["is_vehicle_expense"]
             ),
             "reconcile_status": status_code,
+            "canceled_original_tx_id": canceled_orig_id,
             "workflow_status": wf["status"] if wf else "CANCELED",
             "workflow_nodes": wf["visited_nodes"] if wf else [],
             "checkpoint_id": wf["checkpoint_id"] if wf else None,
@@ -823,6 +922,8 @@ async def receive_telegram_webhook(
     try:
         result = handle_telegram_update(cursor, update)
         if result.get("tx_id"):
+            sync_linked_negative_cancellations_for_tx(cursor, int(result["tx_id"]))
+            auto_process_negative_cancellations(cursor)
             result["workflow_checkpoint"] = sync_checkpoint_from_ledger(
                 cursor, int(result["tx_id"])
             )
@@ -845,6 +946,9 @@ async def upload_receipt_endpoint(
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Invalid base64 file content: {e}") from e
 
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Empty receipt file content.")
+
     init_db()
     conn = get_connection()
     cursor = conn.cursor()
@@ -856,11 +960,25 @@ async def upload_receipt_endpoint(
                 original_file_name=request.file_name,
                 source_channel=request.source_channel,
                 explicit_tx_id=request.tx_id,
+                explicit_card_last4=request.card_last4,
+                manual_merchant_name=request.manual_merchant_name,
+                manual_total_amount=request.manual_total_amount,
+                manual_transacted_at=request.manual_transacted_at,
+                manual_account_code=request.manual_account_code,
+                manual_memo=request.manual_memo,
                 ocr_override=request.ocr_override,
             )
-            wf_ckpt = sync_checkpoint_from_ledger(cursor, int(result["tx_id"]))
+            wf_ckpt = None
+            if result.get("tx_id") is not None:
+                linked_tx_id = int(result["tx_id"])
+                sync_linked_negative_cancellations_for_tx(cursor, linked_tx_id)
+                auto_process_negative_cancellations(cursor)
+                wf_ckpt = sync_checkpoint_from_ledger(cursor, linked_tx_id)
             conn.commit()
-            return {"status": "archived", **result, "workflow_checkpoint": wf_ckpt}
+            status_code_str = (
+                "pending_manual_link" if result.get("requires_manual_link") else "archived"
+            )
+            return {"status": status_code_str, **result, "workflow_checkpoint": wf_ckpt}
         except DuplicateReceiptError as dup_err:
             raise HTTPException(
                 status_code=409,
@@ -871,24 +989,125 @@ async def upload_receipt_endpoint(
                     "existing_receipt_id": dup_err.existing_receipt_id,
                 },
             ) from dup_err
+        except ValueError as val_err:
+            raise HTTPException(status_code=404, detail=str(val_err)) from val_err
     finally:
         conn.close()
 
 
 @app.get("/api/v1/receipts")
 async def list_receipts(
+    unlinked_only: bool = Query(default=False),
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
-    """List archived receipt OCR metadata records."""
+    """List archived receipt OCR metadata records (optionally filtering unlinked pending receipts)."""
     _verify_api_key(x_api_key, sololedger_api_key)
     init_db()
     conn = get_connection()
     cursor = conn.cursor()
     try:
-        cursor.execute("SELECT * FROM receipt_ocr_metadata ORDER BY receipt_id DESC")
-        rows = [dict(r) for r in cursor.fetchall()]
+        if unlinked_only:
+            cursor.execute(
+                "SELECT * FROM receipt_ocr_metadata WHERE tx_id IS NULL ORDER BY receipt_id DESC"
+            )
+        else:
+            cursor.execute("SELECT * FROM receipt_ocr_metadata ORDER BY receipt_id DESC")
+        rows = []
+        for r in cursor.fetchall():
+            d = dict(r)
+            rid = int(d["receipt_id"])
+            d["receipt_file_url"] = f"/api/v1/receipts/{rid}/file"
+            rows.append(d)
         return {"count": len(rows), "items": rows}
+    finally:
+        conn.close()
+
+
+def _build_receipt_binary_response(raw: bytes, name_hint: str) -> Response:
+    """Build HTTP Response with safe Content-Type and CSP headers for an archived receipt file."""
+    detected = detect_receipt_mime_type(raw, name_hint)
+    headers: Dict[str, str] = {}
+    if detected.startswith("text/html"):
+        headers["Content-Security-Policy"] = (
+            "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        )
+    elif detected not in (
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "image/heic",
+        "application/pdf",
+    ):
+        detected = "text/plain; charset=utf-8"
+    return Response(content=raw, media_type=detected, headers=headers)
+
+
+@app.get("/api/v1/receipts/{receipt_id}/file")
+async def serve_receipt_by_id_endpoint(receipt_id: int):
+    """Serve an archived receipt file (including unlinked pending receipts) by receipt_id."""
+    _verify_read_access()
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT original_file_path, archived_file_name FROM receipt_ocr_metadata WHERE receipt_id = ?",
+            (receipt_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Receipt #{receipt_id} not found.")
+        raw = resolve_archived_receipt_bytes(
+            row["original_file_path"],
+            row["archived_file_name"],
+        )
+        if raw is None:
+            raise HTTPException(status_code=404, detail="Receipt file not found on disk.")
+        name_hint = str(row["archived_file_name"] or row["original_file_path"] or "receipt.jpg")
+        return _build_receipt_binary_response(raw, name_hint)
+    finally:
+        conn.close()
+
+
+@app.post("/api/v1/receipts/{receipt_id}/link")
+async def link_pending_receipt_endpoint(
+    receipt_id: int,
+    request: ReceiptLinkRequest,
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Link an archived pending receipt to an existing transaction or manual merchant/amount."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            outcome = await link_pending_receipt_to_ledger(
+                cursor,
+                receipt_id=receipt_id,
+                explicit_tx_id=request.tx_id,
+                merchant_name=request.merchant_name,
+                total_amount=request.total_amount,
+                transacted_at=request.transacted_at,
+                card_last4=request.card_last4,
+                biz_reg_no=request.biz_reg_no,
+                approval_no=request.approval_no,
+                account_code=request.account_code,
+                counterparty_info=request.counterparty_info,
+            )
+            linked_tx_id = int(outcome["tx_id"])
+            sync_linked_negative_cancellations_for_tx(cursor, linked_tx_id)
+            auto_process_negative_cancellations(cursor)
+            wf_ckpt = sync_checkpoint_from_ledger(cursor, linked_tx_id)
+            conn.commit()
+            return {**outcome, "workflow_checkpoint": wf_ckpt}
+        except LookupError as not_found_err:
+            raise HTTPException(status_code=404, detail=str(not_found_err)) from not_found_err
+        except ValueError as bad_req_err:
+            raise HTTPException(status_code=400, detail=str(bad_req_err)) from bad_req_err
     finally:
         conn.close()
 
@@ -958,8 +1177,14 @@ async def reconcile_transactions(
     cursor = conn.cursor()
     try:
         results = [reconcile_single_item(cursor, item) for item in request.items]
+        cancel_summary = auto_process_negative_cancellations(cursor)
         conn.commit()
-        return {"status": "reconciled", "count": len(results), "results": results}
+        return {
+            "status": "reconciled",
+            "count": len(results),
+            "auto_canceled_summary": cancel_summary,
+            "results": results,
+        }
     finally:
         conn.close()
 
@@ -1501,6 +1726,37 @@ async def bulk_delete_transactions_endpoint(
         conn.close()
 
 
+@app.post("/api/v1/transactions/auto-process-cancellations")
+async def auto_process_cancellations_endpoint(
+    request: Optional[AutoProcessCancellationsRequest] = Body(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Automatically match and classify negative ('- 금액') cancelled/refunded card transactions."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    req = request or AutoProcessCancellationsRequest()
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            outcome = auto_process_negative_cancellations(
+                cursor,
+                year_month=req.year_month,
+                unmatched_fallback_policy=req.unmatched_fallback_policy,
+                lookback_days=req.lookback_days,
+                force_resync=req.force_resync,
+            )
+            for item in outcome.get("items", []):
+                sync_checkpoint_from_ledger(cursor, int(item["tx_id"]))
+            conn.commit()
+            return outcome
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
 @app.delete("/api/v1/transactions/{tx_id}")
 async def delete_single_transaction_endpoint(
     tx_id: int,
@@ -1609,13 +1865,11 @@ async def get_transaction_receipt_detail(tx_id: int):
             )
             if raw_receipt is not None:
                 has_file = True
-                head = raw_receipt[:12]
-                if (
-                    head.startswith(b"\x89PNG")
-                    or head.startswith(b"\xff\xd8")
-                    or head.startswith(b"GIF8")
-                    or head.startswith(b"RIFF")
-                ):
+                det_mime = detect_receipt_mime_type(
+                    raw_receipt,
+                    str(archived_name or rec_dict.get("original_file_path") or ""),
+                )
+                if det_mime.startswith("image/"):
                     is_renderable_image = True
 
         card_code = str(tx_dict.get("card_last4") or "0000")
@@ -1730,24 +1984,7 @@ async def serve_transaction_receipt_file(tx_id: int):
             raise HTTPException(status_code=404, detail="Receipt file not found on disk.")
 
         name_hint = str(row["archived_file_name"] or row["original_file_path"] or "")
-        suffix_lower = Path(name_hint).suffix.lower()
-        headers: Dict[str, str] = {}
-        if raw.startswith(b"\x89PNG"):
-            media = "image/png"
-        elif raw.startswith(b"\xff\xd8"):
-            media = "image/jpeg"
-        elif raw.startswith(b"GIF8"):
-            media = "image/gif"
-        elif raw.startswith(b"%PDF"):
-            media = "application/pdf"
-        elif suffix_lower in (".html", ".htm") or b"<!DOCTYPE html" in raw[:120]:
-            media = "text/html; charset=utf-8"
-            headers["Content-Security-Policy"] = (
-                "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
-            )
-        else:
-            media = "text/plain; charset=utf-8"
-        return Response(content=raw, media_type=media, headers=headers)
+        return _build_receipt_binary_response(raw, name_hint)
     finally:
         conn.close()
 
@@ -2741,6 +2978,69 @@ async def render_user_manual_page():
     return HTMLResponse(content=manual_path.read_text(encoding="utf-8"))
 
 
+@app.get("/manifest.json")
+async def serve_pwa_manifest_endpoint(company: Optional[str] = Query(default=None)):
+    """Serve W3C Web App Manifest for iOS Home-Screen & Android standalone installation."""
+    resolved_cid = normalize_company_id(company) if company else settings.active_company_id
+    manifest = build_pwa_manifest_dict(resolved_cid)
+    return Response(
+        content=json.dumps(manifest, ensure_ascii=False),
+        media_type="application/manifest+json; charset=utf-8",
+    )
+
+
+@app.get("/sw.js")
+async def serve_pwa_service_worker_endpoint():
+    """Serve lightweight Service Worker for standalone PWA mode."""
+    return Response(
+        content=build_pwa_service_worker_js(),
+        media_type="application/javascript; charset=utf-8",
+    )
+
+
+@app.get("/mobile-icon.svg")
+async def serve_pwa_icon_svg_endpoint():
+    """Serve scalable SVG app icon for PWA manifest."""
+    return Response(content=build_pwa_icon_svg(), media_type="image/svg+xml")
+
+
+@app.get("/mobile-icon.png")
+async def serve_pwa_icon_png_endpoint():
+    """Serve 192x192 PNG app icon required by iOS Safari `apple-touch-icon`."""
+    return Response(content=build_pwa_icon_png(192), media_type="image/png")
+
+
+def _render_mobile_app_response(company_id: Optional[str] = None) -> HTMLResponse:
+    resolved_cid = normalize_company_id(company_id) if company_id else settings.active_company_id
+    is_auth = _has_valid_auth() or (not settings.require_auth)
+    tok = _create_session_token() if is_auth else None
+    with company_scope(resolved_cid):
+        html_doc = render_mobile_pwa_html(
+            initial_company_id=resolved_cid,
+            is_authenticated=is_auth,
+            session_token=tok,
+        )
+    return HTMLResponse(content=html_doc)
+
+
+@app.get("/mobile", response_class=HTMLResponse)
+async def render_mobile_pwa_page(company: Optional[str] = Query(default=None)):
+    """Render standalone mobile app (iOS Home-Screen PWA & Android browser)."""
+    return _render_mobile_app_response(company_id=company)
+
+
+@app.get("/mobile/corporate", response_class=HTMLResponse)
+async def render_mobile_corporate_pwa_page():
+    """Render standalone mobile app scoped to Corporate Entity '디자인도하다'."""
+    return _render_mobile_app_response(company_id="corporate")
+
+
+@app.get("/mobile/personal", response_class=HTMLResponse)
+async def render_mobile_personal_pwa_page():
+    """Render standalone mobile app scoped to Personal Business Entity '이스케이프디'."""
+    return _render_mobile_app_response(company_id="personal")
+
+
 @app.get("/download/apk")
 async def download_android_apk_endpoint():
     """Serve the compiled SoloLedger Android native APK for 1-click phone installation."""
@@ -2762,9 +3062,10 @@ async def download_android_apk_endpoint():
         apk_bytes = apk_path.read_bytes()
     elif settings.storage_backend_type == "gcs":
         try:
-            store = get_storage_backend()
-            if store.exists("mobile/SoloLedger-mobile.apk"):
-                apk_bytes = store.get_bytes("mobile/SoloLedger-mobile.apk")
+            with company_scope("corporate"):
+                store = get_storage_backend()
+                if store.exists("mobile/SoloLedger-mobile.apk"):
+                    apk_bytes = store.get_bytes("mobile/SoloLedger-mobile.apk")
         except Exception:
             apk_bytes = None
 
