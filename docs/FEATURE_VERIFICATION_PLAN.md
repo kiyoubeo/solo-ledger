@@ -1,6 +1,6 @@
 # SoloLedger 기능 검증 계획서 · 체크리스트 · 선택지 전수 테스트 및 회귀 방지 명세
 
-> **기준 버전**: `v1.6.1` (Phase 11)
+> **기준 버전**: `v1.6.2` (Phase 11)
 > **연동 검증기**: `src/sololedger/plan_verifier.py` (`verify_feature_verification_checklist`) · `scripts/harness.ps1 verify`
 > **적용 범위**: 세무사 제출용 ZIP·CSV 개별/이력 다운로드, 클라우드 본프로그램 & PC 디버깅 단방향 동기화, 법인('디자인도하다')·개인('이스케이프디') 분리 페이지 관리, 전 기능 진행사항·완료 메시지 표시, 선택지 전수 검증 및 기존 기능 비회귀 보장
 
@@ -33,6 +33,7 @@
 
 ### 1.5 선택지 전수 테스트 및 기존 기능 비회귀(Non-Regression) 검증
 - [x] **[CHK-OPT-01]** 다중 선택지가 존재하는 모든 파라미터(회사 구분, 다운로드 파일 유형, 생성 감사 옵션 조합, 클라우드 동기화 범위/설정 포함 여부, 기간·분기·계정 필터 선택지)에 대해 `parametrize` 전수 테스트를 수행하여 모든 선택지가 오류 없이 동작하는지 검증 (`tests/test_phase11_verification.py::test_exhaustive_option_matrix_across_all_choices`)
+- [x] **[CHK-TAX-01]** 다빈도 방문 식음료 상호(스페셜티 카페·베이커리·한식·일식·중식·베트남·버거), 마트/복합몰 입점 식음료 매장 가드, 역/파크 지점명 오분류 방지 가드 및 복합품목 마트·PG 미분류(`999`) 경계 조건이 `parametrize` 전수 테스트를 통과하고 일괄 재분류(`reapply_tax_rules_to_ledger`) 시 정상 반영되는지 검증 (`tests/test_tax_engine.py::test_frequent_fnb_merchants_and_tenant_guards_parametrized`)
 - [x] **[CHK-REG-01]** 신규 기능 추가 후에도 Phase 1 ~ Phase 10 기존 핵심 파이프라인(SMS·푸시 웹훅, 텔레그램 봇, Vision OCR, 국세청 캐시, 홈택스 CSV 3단계 대사, 승용차 1,500만 원 한도, Ctrl+F 뷰포트 검색, 엑셀식 상단 행 고정, 상태그래프·병렬 세무감사, BigQuery 지식그래프)이 100% 회귀 없이 동작하는지 검증 (`tests/test_e2e_lifecycle.py::test_full_sololedger_lifecycle_e2e`)
 - [x] **[CHK-REG-02]** 하네스 검증기(`plan_verifier.py`)가 본 체크리스트 문서의 미완료 항목(`[ ]`), 누락된 테스트 함수 참조, 선택지 테스트 누락을 자동 탐지·차단하는지 검증 (`tests/test_phase11_verification.py::test_checklist_verifier_rule_detects_unchecked_or_missing_test`)
 
@@ -51,6 +52,7 @@
 | **동기화 방향** | 동기화 엔드포인트 | `Cloud → PC` (`pull`: 허용 + 안전백업), `PC → Cloud` (`push` 및 Cloud `apply-snapshot`: `403` 차단) | `test_cloud_blocks_pc_data_push_and_allows_pc_pull_all_scopes` |
 | **PC 동기화 범위** | `company_scope` × `sync_configs` | `corporate`, `personal`, `all`, `current` × `sync_configs=True/False` | `test_cloud_blocks_pc_data_push_and_allows_pc_pull_all_scopes` |
 | **조회 필터 선택지** | 분기·월·카드·계정과목 | `Q1`~`Q4`, `ALL`/개별월, 카드 `ALL`/개별카드, 계정 `ALL` 및 `501`·`511`·`811`·`812`·`813`·`821`·`822`·`826`·`830`·`831`·`212`·`900`·`999` | `test_exhaustive_option_matrix_across_all_choices` |
+| **식음료 자동분류·가드** | 가맹점 유형 × 입점/지점 가드 × 경계 조건 | 다빈도 식음료 상호(`811`), 마트·몰 입점 식음료 매장(`811`), 역·파크 지점명 가드(`811`), 복합품목 마트·PG·동음이의 경계(`999`) | `test_frequent_fnb_merchants_and_tenant_guards_parametrized` |
 
 ---
 

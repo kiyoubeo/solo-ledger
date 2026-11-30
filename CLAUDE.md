@@ -113,3 +113,4 @@
 | 2026-11-29 | deploy/cloudrun.yaml, logs/architecture_graph.json, logs/last_verification.json, logs/verification_history.jsonl (+7 files) | [fix] 홈택스·카드전표·이메일 중복 전표 양방향 병합 및 운영 원장 475건 일괄 정리 |
 | 2026-11-30 | .agents/rules/deployment-policy.md, .agents/rules/harness-policy.md, .agents/skills/sololedger-harness/SKILL.md, AGENTS.md (+30 files) | [feat] Phase 11(v1.6.0): 세무팩 개별·이력 다운로드, 클라우드 본프로그램·PC 디버깅 단방향 동기화, 법인(디자인도하다)·개인(이스케이프디) 분리 페이지 및 전수 검증 룰 구현 |
 | 2026-11-30 | deploy/cloudrun.yaml, docs/FEATURE_VERIFICATION_PLAN.md, logs/last_verification.json, logs/verification_history.jsonl (+7 files) | [fix] v1.6.1: 세무팩 ZIP·CSV 개별 및 이력 다운로드 시 전역 클릭 잠금 차단 수정 및 네이티브 첨부 다운로드 전환 |
+| 2026-11-30 | deploy/cloudrun.yaml, docs/FEATURE_VERIFICATION_PLAN.md, logs/last_verification.json, logs/verification_history.jsonl (+5 files) | [feat] v1.6.2: 다빈도 방문 식음료 상호·메뉴 기본 분류 규칙 및 입점·지점명 가드 보강 |

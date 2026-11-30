@@ -1,5 +1,7 @@
 """Unit tests for the automated tax classification rule engine."""
 
+import pytest
+
 from sololedger.dashboard import reapply_tax_rules_to_ledger
 from sololedger.scraper_service import generate_electronic_statement_for_tx
 from sololedger.tax_engine import (
@@ -595,5 +597,113 @@ def test_manual_save_uncertain_merchants_auto_memo_and_reapply_preservation(db_c
     )
     assert emart_after["account_code"] == "811"
     assert emart_after["counterparty_info"] == "현장 시공·디자인 업무 식대 및 복리후생"
+
+
+@pytest.mark.parametrize(
+    ("merchant_name", "expected_code", "expected_uncertain"),
+    [
+        # Frequently visited specialty cafes, bakeries & desserts -> 811 복리후생비
+        ("옵션스페셜티 서초마제스타점", "811", False),
+        ("옵션 서초마제스타", "811", False),
+        ("메머드익스프레스 여", "811", False),
+        ("（주）학산 테라로사", "811", False),
+        ("주식회사 팡뮤제 강", "811", False),
+        ("성수동 밀도", "811", False),
+        ("아덴시그니처 안락점", "811", False),
+        ("아이러니아이보리", "811", False),
+        ("요우르", "811", False),
+        ("에디션덴마크 녹사평", "811", False),
+        ("에슬로우 라운지", "811", False),
+        ("엔제리너스 제주공항", "811", False),
+        ("설빙 부산안락온천천", "811", False),
+        ("주식회사 더베이커스", "811", False),
+        ("성수베이킹스튜디오", "811", False),
+        ("르빵프레（Ｌｅ Ｐａ", "811", False),
+        ("찰찰보리식빵 아차산", "811", False),
+        ("쥬씨 서울숲점", "811", False),
+        ("뻥튀기공작소 중곡점", "811", False),
+        # Frequently visited Korean, Japanese, Chinese, Vietnamese & burger restaurants -> 811
+        ("상황버섯 삼계탕", "811", False),
+        ("오앤콩", "811", False),
+        ("도쿄이찌바 서초점", "811", False),
+        ("텐동하나비", "811", False),
+        ("번패티번", "811", False),
+        ("서청미역서초점", "811", False),
+        ("여의도진진", "811", False),
+        ("창신동매운족발", "811", False),
+        ("육수당", "811", False),
+        ("아방궁", "811", False),
+        ("사랑밥상", "811", False),
+        ("부베트", "811", False),
+        ("월래순교자관", "811", False),
+        ("소문난 옛날 잔치국수", "811", False),
+        ("현이자카야", "811", False),
+        ("성수완당 본점", "811", False),
+        ("샤브연리지（안락점）", "811", False),
+        ("호앙비엣 용산역점", "811", False),
+        ("포시애틀 강남직영점", "811", False),
+        ("원스타 올드패션드", "811", False),
+        ("도야짬뽕 중곡점", "811", False),
+        ("사루쇼텐", "811", False),
+        ("광화문미진서초점", "811", False),
+        ("외백", "811", False),
+        ("주식회사 뼈탕집", "811", False),
+        ("행복밀", "811", False),
+        ("（주）호야쿡스", "811", False),
+        # Mart / mall / holding-company food tenants & transit/park branch guards -> 811
+        ("모스버거 롯데마트", "811", False),
+        ("주식회사 빅바이트컴퍼니 쉐이크쉑 센텀", "811", False),
+        ("테라로사 연산파크시티점", "811", False),
+        ("엔제리너스 신분당선강남역점", "811", False),
+        # Boundary guards: non-F&B lookalikes and bare uncertain retail/PG remain 999 미분류
+        ("고밀도산업 주식회사", "999", False),
+        ("노브랜드 파주아울렛점", "999", True),
+        ("주식회사 빅바이트컴퍼니", "999", True),
+        ("롯데쇼핑(주) 롯데마트 서초점", "999", True),
+    ],
+)
+def test_frequent_fnb_merchants_and_tenant_guards_parametrized(
+    db_conn, merchant_name, expected_code, expected_uncertain
+):
+    """Verify frequent F&B merchants, mall food tenants, branch guards, and 999 boundary cases."""
+    cur = db_conn.cursor()
+    assert is_uncertain_item_merchant(merchant_name) is expected_uncertain
+    res = evaluate_tax_rules(cur, merchant_name)
+    assert res["account_code"] == expected_code
+    if expected_code == "811":
+        assert res["account_name"] == "복리후생비"
+        assert res["vat_deduction_type"] == "DEDUCTIBLE"
+        assert res["is_vehicle_expense"] is False
+        assert (
+            generate_default_memo("811", merchant_name)
+            == "현장 시공·디자인 업무 식대 및 복리후생"
+        )
+    else:
+        assert res["account_name"] == "미분류"
+        assert res["vat_deduction_type"] == "PENDING"
+
+    # Also verify reapply_tax_rules_to_ledger upgrades 999 F&B rows to 811 with standard memo
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, reconcile_status
+        ) VALUES (
+            ?, '99900001', '2026-11-26 18:14:00', ?,
+            24000, 21818, 2182, '999', '미분류', 'PENDING', 'HOMETAX_VERIFIED'
+        )
+        """,
+        ("2949", merchant_name),
+    )
+    tx_id = int(cur.lastrowid)
+    reapply_tax_rules_to_ledger(cur)
+    after = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_id,)).fetchone())
+    assert after["account_code"] == expected_code
+    if expected_code == "811":
+        assert after["counterparty_info"] == "현장 시공·디자인 업무 식대 및 복리후생"
+    else:
+        assert after["counterparty_info"] is None
+
 
 
