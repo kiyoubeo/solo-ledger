@@ -3,7 +3,6 @@ package kr.sololedger.mobile.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -79,7 +78,6 @@ import kr.sololedger.mobile.data.LedgerTransaction
 import kr.sololedger.mobile.data.PendingUnlinkedReceipt
 import kr.sololedger.mobile.data.ReceiptDetail
 import kr.sololedger.mobile.data.SoloLedgerCatalog
-import kr.sololedger.mobile.push.WooriPushListenerService
 
 private enum class AppTab(val title: String, val iconText: String) {
   HOME("홈·요약", "📊"),
@@ -1068,11 +1066,9 @@ private fun SettingsSecurityTab(
   onUpdateWooriPush: (Boolean, String) -> Unit,
   onFlushQueue: () -> Unit,
 ) {
-  val context = LocalContext.current
   var urlInput by remember(state.serverUrl) { mutableStateOf(state.serverUrl) }
   var credInput by remember(state.credential) { mutableStateOf(state.credential) }
   var cardHintInput by remember(state.wooriCardHint) { mutableStateOf(state.wooriCardHint) }
-  val hasNotifPermission = remember(state.wooriPushEnabled) { WooriPushListenerService.isNotificationAccessGranted(context) }
 
   Column(
     modifier =
@@ -1118,7 +1114,7 @@ private fun SettingsSecurityTab(
 
     Card(modifier = Modifier.fillMaxWidth()) {
       Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("🔒 앱 보안 및 우리WON카드 푸시 자동 수집", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text("🔒 앱 보안 및 Play 프로텍트 안심 설계", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -1134,54 +1130,25 @@ private fun SettingsSecurityTab(
 
         HorizontalDivider()
 
-        Row(
+        OutlinedTextField(
+          value = cardHintInput,
+          onValueChange = {
+            cardHintInput = it
+            onUpdateWooriPush(false, it)
+          },
+          label = { Text("기본 결제카드 뒷 4자리 (영수증 촬영 기본값)") },
+          singleLine = true,
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Column(modifier = Modifier.weight(1f)) {
-            Text("우리WON카드 결제 푸시 자동 수집 (선택)", fontWeight = FontWeight.SemiBold)
-            Text(
-              "켜 두면 우리카드 결제 알림 발생 시 광고를 걸러내고 서버 원장에 자동 등록합니다 (오프라인 시 임시저장).",
-              style = MaterialTheme.typography.labelSmall,
-            )
-          }
-          Switch(
-            checked = state.wooriPushEnabled,
-            onCheckedChange = { enabled -> onUpdateWooriPush(enabled, cardHintInput) },
-          )
-        }
-
-        if (state.wooriPushEnabled) {
-          OutlinedTextField(
-            value = cardHintInput,
-            onValueChange = {
-              cardHintInput = it
-              onUpdateWooriPush(true, it)
-            },
-            label = { Text("기본 우리법인카드 뒷 4자리 (번호 생략 알림 대비)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-          )
-          Text(
-            text =
-              if (hasNotifPermission) "✅ 안드로이드 알림 접근 권한이 허용되어 있습니다."
-              else "⚠️ 아래 버튼을 눌러 [SoloLedger 법인원장]의 알림 접근 권한을 허용해 주세요.",
-            style = MaterialTheme.typography.bodySmall,
-            color = if (hasNotifPermission) Color(0xFF15803D) else Color(0xFFB45309),
-          )
-          OutlinedButton(
-            onClick = {
-              context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Text("안드로이드 알림 접근 권한 설정 열기")
-          }
-          if (state.queuedPushCount > 0) {
-            OutlinedButton(onClick = onFlushQueue, modifier = Modifier.fillMaxWidth()) {
-              Text("대기 중인 카드 푸시 ${state.queuedPushCount}건 즉시 전송")
-            }
+        )
+        Text(
+          text =
+            "🛡️ Google Play 프로텍트 금융사기 방지 정책을 준수하기 위해 민감 알림·문자 읽기 권한을 요청하지 않습니다. 카드 결제 내역은 클라우드 이메일 자동수집 및 매입내역 업로드로 안전하게 연동됩니다.",
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (state.queuedPushCount > 0) {
+          OutlinedButton(onClick = onFlushQueue, modifier = Modifier.fillMaxWidth()) {
+            Text("대기 중인 카드 알림 ${state.queuedPushCount}건 즉시 전송")
           }
         }
       }

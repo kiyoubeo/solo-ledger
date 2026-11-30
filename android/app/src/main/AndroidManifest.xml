@@ -24,15 +24,13 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".push.WooriPushListenerService"
-            android:label="@string/push_listener_label"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
+        <!--
+          Play Protect Enhanced Fraud Protection Compliance (KR):
+          Browser-sideloaded APKs declaring BIND_NOTIFICATION_LISTENER_SERVICE, RECEIVE_SMS,
+          READ_SMS, or BIND_ACCESSIBILITY_SERVICE are hard-blocked by Google Play Protect.
+          Standard distribution APK intentionally omits NotificationListenerService; card
+          records sync securely via Cloud Run IMAP email watcher and Hometax/Card imports.
+        -->
 
         <provider
             android:name="androidx.core.content.FileProvider"

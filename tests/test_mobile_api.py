@@ -576,3 +576,21 @@ async def test_vision_api_http_failure_gracefully_archives_photo_without_500(db_
     assert res["requires_manual_link"] is True
     assert res["tx_id"] is None
     assert res["ocr_mode"] == "VISION_ERROR_FALLBACK"
+
+
+def test_android_manifest_play_protect_fraud_policy_compliance():
+    """Ensure AndroidManifest.xml omits restricted permissions hard-blocked by Korean Play Protect."""
+    from sololedger.config import PROJECT_ROOT
+
+    manifest_path = PROJECT_ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
+    assert manifest_path.exists()
+    xml_text = manifest_path.read_text(encoding="utf-8")
+    forbidden_permissions = (
+        "BIND_NOTIFICATION_LISTENER_SERVICE",
+        "BIND_ACCESSIBILITY_SERVICE",
+        "RECEIVE_SMS",
+        "READ_SMS",
+    )
+    for perm in forbidden_permissions:
+        assert f'android:permission="android.permission.{perm}"' not in xml_text
+        assert f'android:name="android.permission.{perm}"' not in xml_text

@@ -229,25 +229,30 @@ def render_mobile_pwa_html(
       padding: calc(var(--safe-top) + 10px) 14px 10px;
       box-shadow: 0 2px 10px rgba(15,23,42,0.18);
     }}
-    .topbar-row {{ display: flex; align-items: center; justify-content: space-between; gap: 8px; }}
-    .brand-title {{ font-size: 16px; font-weight: 800; letter-spacing: -0.3px; }}
+    .topbar-row {{ display: flex; align-items: center; justify-content: space-between; gap: 6px; }}
+    .brand-title {{
+      font-size: 15px; font-weight: 800; letter-spacing: -0.3px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }}
     .role-badge {{
-      font-size: 11px; padding: 2px 8px; border-radius: 999px;
+      font-size: 10.5px; padding: 2px 7px; border-radius: 999px;
       background: rgba(255,255,255,0.15); color: #e2e8f0; font-weight: 600;
+      white-space: nowrap; flex-shrink: 0;
     }}
     .company-seg {{
       display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
       margin-top: 8px; background: #1e293b; padding: 4px; border-radius: 10px;
     }}
     .company-seg button {{
-      border: none; border-radius: 7px; padding: 7px 8px; font-size: 12px; font-weight: 700;
-      color: #cbd5e1; background: transparent; cursor: pointer;
+      border: none; border-radius: 7px; padding: 7px 6px; font-size: 12px; font-weight: 700;
+      color: #cbd5e1; background: transparent; cursor: pointer; white-space: nowrap;
     }}
     .company-seg button.active-corp {{ background: #2563eb; color: #fff; }}
     .company-seg button.active-pers {{ background: #0f766e; color: #fff; }}
     .icon-btn {{
       border: 1px solid rgba(255,255,255,0.22); background: rgba(255,255,255,0.08);
-      color: #fff; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer;
+      color: #fff; border-radius: 8px; padding: 5px 9px; font-size: 12px; font-weight: 600;
+      cursor: pointer; white-space: nowrap; flex-shrink: 0;
     }}
     .container {{ max-width: 640px; margin: 0 auto; padding: 12px 14px 24px; }}
     .card {{
@@ -394,9 +399,9 @@ def render_mobile_pwa_html(
   <!-- Top Bar with Corporate / Personal Switcher -->
   <header class="topbar">
     <div class="topbar-row">
-      <div style="display:flex; align-items:center; gap:7px;">
+      <div style="display:flex; align-items:center; gap:6px; min-width:0;">
         <span class="brand-title" id="top-brand-title">SoloLedger · {html.escape(prof['company_name'])}</span>
-        <span class="role-badge">{'☁️ Cloud 본프로그램' if settings.cloud_mode else '🛠️ PC 디버깅'}</span>
+        <span class="role-badge">{'☁️ Cloud' if settings.cloud_mode else '🛠️ PC'}</span>
       </div>
       <button class="icon-btn" onclick="refreshAllData(true)">새로고침</button>
     </div>
@@ -598,13 +603,18 @@ def render_mobile_pwa_html(
             바탕화면 <b>SoloLedger</b> 아이콘으로 풀스크린 실행 (Apple 유료 개발자 계정 불필요)
           </p>
           <p style="margin:0 0 10px;">
-            <b>🤖 Android 전용 네이티브 앱 (.apk)</b><br/>
-            아래 버튼으로 네이티브 APK를 설치하면 우리WON카드 푸시 자동 수집과
-            생체인증 잠금까지 함께 사용할 수 있습니다.
+            <b>🤖 Android 전용 앱 설치 (2가지 방식 모두 지원)</b><br/>
+            ① <b>Chrome 앱 즉시 설치(권장)</b>: 보안 경고 없이 1초 만에 홈화면 풀스크린 앱으로 설치<br/>
+            ② <b>네이티브 APK 설치</b>: Play 프로텍트 민감권한 차단 제거 완료본 (알 수 없는 앱 검사 시
+            <code>세부정보 더보기 → 무시하고 설치</code> 선택)
           </p>
         </div>
+        <button id="btn-chrome-pwa-install" class="btn" style="display:none; margin-bottom:8px;"
+                onclick="promptChromePwaInstall()">
+          📲 Android Chrome 전용 앱 1초 설치 (보안경고 없음)
+        </button>
         <button class="btn secondary" style="margin-bottom:8px;" onclick="downloadAndroidApk()">
-          🤖 Android 전용 앱 (.apk) 다운로드
+          🤖 Android 네이티브 앱 (.apk) 다운로드
         </button>
         <button class="btn secondary" onclick="openDesktopDashboard()">
           🖥️ 전체 웹 대시보드 화면 열기
@@ -1577,6 +1587,24 @@ def render_mobile_pwa_html(
       }} catch (err) {{
         showError(err.message || String(err));
       }}
+    }}
+
+    let deferredPwaPrompt = null;
+    window.addEventListener('beforeinstallprompt', (e) => {{
+      e.preventDefault();
+      deferredPwaPrompt = e;
+      const btn = document.getElementById('btn-chrome-pwa-install');
+      if (btn) btn.style.display = 'inline-flex';
+    }});
+
+    async function promptChromePwaInstall() {{
+      if (!deferredPwaPrompt) {{
+        showStatus('Chrome 우측 상단 [⋮] 메뉴 → [홈 화면에 추가 / 앱 설치]를 눌러 주세요.');
+        return;
+      }}
+      deferredPwaPrompt.prompt();
+      await deferredPwaPrompt.userChoice.catch(() => ({{}}));
+      deferredPwaPrompt = null;
     }}
 
     function downloadAndroidApk() {{
