@@ -560,6 +560,7 @@ powershell -ExecutionPolicy Bypass -File scripts/server_service.ps1 install</cod
           <li><strong>클라우드 본프로그램 &amp; PC 디버깅 단방향 동기화 (<code>Cloud → PC</code>)</strong>: 본프로그램은 Cloud Run + GCS에서 동작하며 클라우드는 PC 데이터를 동기화 받지 않도록 차단되어 있습니다. PC 버전(<code>SoloLedger.exe</code>)은 디버깅 전용 모드로 동작하며 <strong><code>☁️ 클라우드 · PC 디버깅 동기화</code></strong> 창에서 클라우드 데이터를 PC로 가져오는(<code>Cloud → PC</code>) 기능만 제공됩니다.</li>
           <li><strong>법인회사(디자인도하다) &amp; 개인회사(이스케이프디) 분리 페이지</strong>: 상단 전환 탭 또는 전용 URL(<code>/dashboard/corporate</code> 법인회사 <strong>디자인도하다</strong>, <code>/dashboard/personal</code> 개인회사 <strong>이스케이프디</strong>)을 통해 각 사업자의 원장·증빙·카드 정책을 완전히 분리하여 관리합니다.</li>
           <li><strong>세무사 제출용 ZIP · CSV 개별 다운로드 및 생성 이력 재다운로드</strong>: <strong><code>📦 세무사 제출용 ZIP+CSV 생성 · 다운로드</code></strong> 창에서 패키지 생성 시 <strong>세무증빙 ZIP</strong>과 <strong>기장원장 CSV</strong>(및 경비제외 CSV)를 각각 따로 다운로드할 수 있으며, 그동안 생성한 이전 회차 목록에서도 언제든 각각 다시 다운로드할 수 있습니다.</li>
+          <li><strong>상호명 기반 세무회계 분류 에이전트 &amp; 승인 큐 (<code>🤖 상호명 AI 분류 · 승인큐</code>, v1.8.0)</strong>: 미분류(<code>999</code>) 전표를 정규화 코어 상호 단위로 묶어 홈택스 업태·종목 및 Google 웹 검색(Search Grounding) 기반으로 업종을 추론하고, 가사경비 의심(<code>900</code>)·접대비(<code>813</code>)·PG/마트 건은 승인 큐에서 안전하게 원클릭 확정·학습할 수 있습니다.</li>
         </ul>
       </section>
     </main>

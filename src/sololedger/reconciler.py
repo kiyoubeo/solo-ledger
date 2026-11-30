@@ -12,6 +12,7 @@ from sololedger.tax_engine import (
     calculate_supply_and_vat,
     evaluate_tax_rules,
     generate_default_memo,
+    upsert_merchant_industry_profile,
 )
 
 VALID_CANCEL_FALLBACK_POLICIES: Tuple[str, ...] = (
@@ -241,6 +242,14 @@ def reconcile_single_item(
     if clean_biz_no:
         item.biz_reg_no = clean_biz_no
         upsert_merchant(cursor, item)
+    if item.biz_category or item.biz_item:
+        upsert_merchant_industry_profile(
+            cursor,
+            merchant_name=item.merchant_name,
+            biz_reg_no=clean_biz_no,
+            biz_category=item.biz_category,
+            biz_item=item.biz_item,
+        )
 
     nts_non_deductible = item.tax_type_code in ("SIMPLIFIED", "EXEMPT", "UNREGISTERED") or (
         item.biz_status in ("SUSPENDED", "CLOSED")
@@ -456,6 +465,14 @@ def reconcile_single_item(
         prev_auto_memo = (
             generate_default_memo(prev_code, old_merchant, False) if prev_code != "999" else None
         )
+        if (item.biz_category or item.biz_item) and new_merchant != item.merchant_name:
+            upsert_merchant_industry_profile(
+                cursor,
+                merchant_name=new_merchant,
+                biz_reg_no=resolved_biz_no,
+                biz_category=item.biz_category,
+                biz_item=item.biz_item,
+            )
         re_eval = evaluate_tax_rules(
             cursor,
             new_merchant,

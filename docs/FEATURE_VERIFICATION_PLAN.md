@@ -1,8 +1,8 @@
 # SoloLedger 기능 검증 계획서 · 체크리스트 · 선택지 전수 테스트 및 회귀 방지 명세
 
-> **기준 버전**: `v1.6.3` (Phase 11)
+> **기준 버전**: `v1.8.0` (Phase 11 ~ Phase 12)
 > **연동 검증기**: `src/sololedger/plan_verifier.py` (`verify_feature_verification_checklist`) · `scripts/harness.ps1 verify`
-> **적용 범위**: 세무사 제출용 ZIP·CSV 개별/이력 다운로드, 클라우드 본프로그램 & PC 디버깅 단방향 동기화, 법인('디자인도하다')·개인('이스케이프디') 분리 페이지 관리, 전 기능 진행사항·완료 메시지 표시, 선택지 전수 검증 및 기존 기능 비회귀 보장
+> **적용 범위**: 세무사 제출용 ZIP·CSV 개별/이력 다운로드, 클라우드 본프로그램 & PC 디버깅 단방향 동기화, 법인('디자인도하다')·개인('이스케이프디') 분리 페이지 관리, 상호명 기반 세무회계 분류 에이전트 3단계 고도화, 전 기능 진행사항·완료 메시지 표시, 선택지 전수 검증 및 기존 기능 비회귀 보장
 
 ---
 
@@ -47,6 +47,12 @@
 - [x] **[CHK-MOB-02]** 휴대폰 영수증 파일의 매직바이트 기반 포맷 자동 판별(`JPEG`, `PNG`, `WEBP`, `GIF`, `HEIC`, `PDF`)과 카드 뒷 4자리 추출(`card_last4`), Vision OCR `mime_type` 전달 및 증빙 파일 조회 응답 헤더가 전 포맷 선택지에 대해 정확히 동작하는지 검증 (`tests/test_mobile_api.py::test_receipt_magic_mime_detection_vision_forwarding_and_file_serving`)
 - [x] **[CHK-MOB-03]** Gemini OCR 키 미설정 또는 Vision API 일시 오류(`503`) 시 **원장에 `0원` 가짜 전표를 생성하지 않고** 원본 사진을 보류 보관(`PENDING_MANUAL_LINK`)한 뒤, `POST /api/v1/receipts/{receipt_id}/link`의 두 연결 모드(`MANUAL_NEW` 직접 입력 / `EXISTING_TX` 기존 전표 연결)와 법인·개인 격리가 전수 통과하는지 검증 (`tests/test_mobile_api.py::test_zero_krw_dummy_prevention_and_pending_receipt_linking_matrix`, `tests/test_mobile_api.py::test_vision_api_http_failure_gracefully_archives_photo_without_500`)
 
+### 1.8 상호명 기반 세무회계 분류 에이전트 3단계 고도화 (Phase 12)
+- [x] **[CHK-AGT-01]** **1단계(업태·종목 영속 보존 & 절삭·정규화 학습 전파)**: 무변형 가산 테이블 `merchant_tax_profiles`에 홈택스 `업태`·`종목`이 영속 저장되어 인자 없는 재분류(`reapply_tax_rules_to_ledger`) 시 복원되고, 절삭 공단 상호(`서울특별시영등포구시`)·항공사 고유명(`진에어` 등)·관공서·키오스크 서브-PG 가드 및 전각/반각·법인격 변형 코어 상호 전파(공유 PG 사업자번호 오염 방지 포함)가 정확히 동작하는지 검증 (`tests/test_merchant_agent.py::test_stage1_truncation_guards_airlines_gov_and_sub_pg_parametrized`, `tests/test_merchant_agent.py::test_stage1_persisted_hometax_industry_and_normalized_core_propagation`)
+- [x] **[CHK-AGT-02]** **2단계(Search Grounding 업종 추론 & 회사별 맥락·`900` 안전 가드)**: Gemini `google_search` Grounding 요청·출처 추출, `400`/`503` 장애 시 비-Grounding·오프라인 휴리스틱 순차 폴백, 법인('디자인도하다')·개인('이스케이프디') 도메인 맥락 분리 및 `900 경비제외`·`813 접대비` 자동확정 원천 차단(`HOUSEHOLD_EXPENSE_CONFIRMATION_900` 인터럽트)이 전 선택지에 대해 통과하는지 검증 (`tests/test_merchant_agent.py::test_stage2_search_grounding_fallback_and_company_context_parametrized`, `tests/test_merchant_agent.py::test_stage2_workflow_graph_900_safety_guard_and_unknown_merchant_interrupt`)
+- [x] **[CHK-AGT-03]** **3단계(가맹점 클러스터 배치 분류 & 승인 큐 전수 옵션)**: `POST /api/v1/workflows/merchants/batch-classify`(`auto_high_confidence` / `queue_only` / `deterministic_only`), `GET /api/v1/workflows/merchants/queue`(`ALL` / `PENDING_REVIEW` / `AUTO_APPLIED` / `APPROVED` / `DISMISSED` / `UNANALYZED`), `POST /api/v1/workflows/merchants/review`(`approve` / `exclude_900` / `dismiss`) 및 법인·개인 격리가 `parametrize` 전수 테스트를 통과하는지 검증 (`tests/test_merchant_agent.py::test_stage3_batch_classify_and_review_queue_option_matrix`)
+- [x] **[CHK-AGT-04]** **대시보드 승인 큐 모달 & 입력 검증 가드**: 잘못된 옵션·`813` 참석자 누락 승인 시 `400` 차단, 미인증 요청 `401` 차단 및 법인·개인 대시보드의 `🤖 상호명 AI 분류 · 승인큐` 모달·진행(`⏳`)/완료(`✅`) 피드백 핸들러 노출을 검증 (`tests/test_merchant_agent.py::test_stage3_invalid_options_validation_and_dashboard_modal_contract`)
+
 ---
 
 ## 2. 선택지(Option) 전수 테스트 매트릭스
@@ -67,6 +73,8 @@
 | **모바일 전용 앱 라우트** | `company` × `route_path` | `corporate` (`/mobile`, `/mobile/corporate`), `personal` (`/mobile/personal`, `/mobile?company=personal`) | `test_ios_standalone_pwa_shell_manifest_icons_and_company_routes` |
 | **모바일 영수증 포맷(MIME)** | `magic_bytes` × `file_name` | `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/heic` (iPhone 기본), `application/pdf` | `test_receipt_magic_mime_detection_vision_forwarding_and_file_serving` |
 | **보류 영수증 수동 확정** | `company` × `link_mode` | `corporate`, `personal` × `MANUAL_NEW` (직접 금액·상호 입력), `EXISTING_TX` (기존 전표 첨부), 잘못된 금액(`0원` → `400`), 미존재 ID(`404`) | `test_zero_krw_dummy_prevention_and_pending_receipt_linking_matrix` |
+| **상호명 AI 배치 분류** | `company` × `apply_policy` × `use_search_grounding` | `corporate`, `personal` × `auto_high_confidence`, `queue_only`, `deterministic_only`, 잘못된 값(`400`) × `True`, `False`, `400`/`503` 폴백 | `test_stage2_search_grounding_fallback_and_company_context_parametrized`, `test_stage3_batch_classify_and_review_queue_option_matrix` |
+| **가맹점 승인 큐 조회·검토** | `status_filter` × `action` | `ALL`, `PENDING_REVIEW`, `AUTO_APPLIED`, `APPROVED`, `DISMISSED`, `UNANALYZED`, 잘못된 값(`400`) × `approve`, `exclude_900`, `dismiss`, `813` 참석자 누락(`400`) | `test_stage3_batch_classify_and_review_queue_option_matrix`, `test_stage3_invalid_options_validation_and_dashboard_modal_contract` |
 
 ---
 

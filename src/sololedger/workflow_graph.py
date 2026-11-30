@@ -11,6 +11,12 @@ import httpx
 from pydantic import BaseModel, Field
 
 from sololedger.config import settings
+from sololedger.merchant_agent import (
+    build_company_domain_context,
+    extract_grounding_metadata,
+    extract_json_from_llm_text,
+    offline_infer_merchant_profile,
+)
 from sololedger.merchant_service import ACCOUNT_CODE_NAMES, get_or_verify_merchant
 from sololedger.models import OcrLineItem, WorkflowResumeRequest, WorkflowRunRequest
 from sololedger.nts_client import normalize_biz_reg_no, validate_biz_reg_no_checksum
@@ -49,6 +55,10 @@ class TxGraphState(BaseModel):
 
     item_hint: Optional[str] = None
     receipt_line_items: List[OcrLineItem] = Field(default_factory=list)
+    suggested_account_code: Optional[str] = None
+    inferred_industry: Optional[str] = None
+    grounding_summary: Optional[str] = None
+    grounding_sources: List[Dict[str, str]] = Field(default_factory=list)
 
     deterministic_resolved: bool = False
     force_llm: bool = False
@@ -424,11 +434,14 @@ async def nts_and_rule_eval_node(
 async def _call_gemini_inference(
     state: TxGraphState,
     transport: Optional[httpx.AsyncBaseTransport] = None,
+    use_search_grounding: Optional[bool] = None,
 ) -> Dict[str, Any]:
+    model_id = settings.gemini_model
     url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        "gemini-2.0-flash:generateContent"
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model_id}:generateContent"
     )
+    domain_ctx = build_company_domain_context()
     retry_note = ""
     if state.validation_errors:
         retry_note = (
@@ -436,42 +449,86 @@ async def _call_gemini_inference(
             "Fix supply_value + vat_amount == total_amount and biz_reg_no checksum."
         )
     prompt = (
-        "Classify this Korean corporate card transaction as strict JSON with keys: "
-        "account_code (one of 501, 511, 811, 812, 813, 821, 822, 826, 830, 831, 212, 999), "
+        f"{domain_ctx}\n\n"
+        "Classify this Korean business card transaction as strict JSON with keys: "
+        "account_code (one of 501, 511, 811, 812, 813, 821, 822, 826, 830, 831, 212, 900, 999), "
         "vat_deduction_type (DEDUCTIBLE, NON_DEDUCTIBLE, EXEMPT), non_deduct_reason, "
         "supply_value (int), vat_amount (int), biz_reg_no (10 digits or null), "
+        "inferred_industry (short Korean store industry description), "
         "counterparty_info (short Korean memo), confidence (0.0~1.0).\n"
         f"Merchant: {state.raw_merchant_name}\n"
+        f"Business Reg No: {state.biz_reg_no or ''}\n"
         f"Total Amount: {state.total_amount}\n"
         f"Item Hint: {state.item_hint or state.counterparty_info or ''}"
         f"{retry_note}"
     )
-    payload = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"responseMimeType": "application/json"},
-    }
-    async with httpx.AsyncClient(transport=transport, timeout=20.0) as client:
-        resp = await client.post(
-            url,
-            params={"key": settings.gemini_api_key or "mock-key"},
-            json=payload,
-        )
-        resp.raise_for_status()
-        raw_json = resp.json()
+    enable_grounding = (
+        settings.gemini_search_grounding
+        if use_search_grounding is None
+        else bool(use_search_grounding)
+    )
+
+    async def _post_gemini(with_grounding: bool) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "contents": [{"parts": [{"text": prompt}]}],
+        }
+        if with_grounding:
+            payload["tools"] = [{"google_search": {}}]
+        else:
+            payload["generationConfig"] = {"responseMimeType": "application/json"}
+        async with httpx.AsyncClient(transport=transport, timeout=20.0) as client:
+            resp = await client.post(
+                url,
+                params={"key": settings.gemini_api_key or "mock-key"},
+                json=payload,
+            )
+            resp.raise_for_status()
+            return resp.json()
+
+    if enable_grounding and transport is None:
+        try:
+            raw_json = await _post_gemini(with_grounding=True)
+        except httpx.HTTPStatusError as err:
+            if err.response is not None and err.response.status_code in (400, 404, 422):
+                raw_json = await _post_gemini(with_grounding=False)
+            else:
+                raise
+    else:
+        raw_json = await _post_gemini(with_grounding=enable_grounding and transport is not None)
 
     if "candidates" in raw_json:
-        text_part = raw_json["candidates"][0]["content"]["parts"][0]["text"]
-        return json.loads(text_part)
+        parts = raw_json["candidates"][0].get("content", {}).get("parts", [])
+        text_part = "\n".join(
+            str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text")
+        )
+        parsed = extract_json_from_llm_text(text_part)
+        g_summary, g_sources = extract_grounding_metadata(raw_json)
+        if g_summary and not parsed.get("grounding_summary"):
+            parsed["grounding_summary"] = g_summary
+        if g_sources and not parsed.get("grounding_sources"):
+            parsed["grounding_sources"] = g_sources
+        return parsed
     return raw_json
 
 
-def _offline_llm_fallback(state: TxGraphState) -> Dict[str, Any]:
+def _offline_llm_fallback(
+    state: TxGraphState,
+    cursor: Optional[sqlite3.Cursor] = None,
+) -> Dict[str, Any]:
     hint = (
         state.item_hint
         or state.counterparty_info
         or summarize_line_items(state.receipt_line_items)
         or ""
     ).strip()
+    if cursor is not None:
+        return offline_infer_merchant_profile(
+            cursor,
+            merchant_name=state.raw_merchant_name,
+            total_amount=state.total_amount,
+            biz_reg_no=state.biz_reg_no,
+            item_hint=hint or None,
+        )
     if hint:
         inferred = _detect_memo_account_override(hint)
         if inferred:
@@ -526,13 +583,14 @@ async def llm_tax_inference_node(
             try:
                 candidate = await _call_gemini_inference(state, transport=None)
             except (httpx.HTTPError, ValueError, KeyError, IndexError):
-                candidate = _offline_llm_fallback(state)
+                candidate = _offline_llm_fallback(state, cursor=ctx.cursor)
     else:
-        candidate = _offline_llm_fallback(state)
+        candidate = _offline_llm_fallback(state, cursor=ctx.cursor)
 
     if "account_code" in candidate and candidate["account_code"]:
         acc_code = str(candidate["account_code"]).strip()
         state.account_code = acc_code
+        state.suggested_account_code = acc_code
         state.account_name = ACCOUNT_CODE_NAMES.get(
             acc_code, str(candidate.get("account_name") or state.account_name)
         )
@@ -551,6 +609,12 @@ async def llm_tax_inference_node(
         state.biz_reg_no = str(raw_b).strip() if raw_b else None
     if candidate.get("counterparty_info") is not None:
         state.counterparty_info = str(candidate["counterparty_info"]).strip() or None
+    if candidate.get("inferred_industry") is not None:
+        state.inferred_industry = str(candidate["inferred_industry"]).strip() or None
+    if candidate.get("grounding_summary") is not None:
+        state.grounding_summary = str(candidate["grounding_summary"]).strip() or None
+    if isinstance(candidate.get("grounding_sources"), list):
+        state.grounding_sources = list(candidate["grounding_sources"])
     if "confidence" in candidate and candidate["confidence"] is not None:
         state.llm_confidence = float(candidate["confidence"])
 
@@ -595,6 +659,20 @@ def arithmetic_tax_validator_node(
 
     state.validation_passed = True
 
+    if state.account_code == "900":
+        # Safety invariant: AI-suggested 900 personal exclusion requires human confirmation
+        state.suggested_account_code = "900"
+        state.account_code = "999"
+        state.account_name = "미분류"
+        state.vat_deduction_type = "PENDING_CHECK"
+        state.non_deduct_reason = None
+        state.is_vehicle_expense = False
+        state.counterparty_info = None
+        state.require_human_review = True
+        state.interrupt_reason = "HOUSEHOLD_EXPENSE_CONFIRMATION_900"
+        state.next_action = "INTERRUPT"
+        return state
+
     if state.account_code == "813":
         state.vat_deduction_type = "NON_DEDUCTIBLE"
         state.non_deduct_reason = "ENTERTAINMENT"
@@ -615,12 +693,15 @@ def arithmetic_tax_validator_node(
         state.require_human_review = True
         state.interrupt_reason = "MISSING_ENTERTAINMENT_ATTENDEE"
         state.next_action = "INTERRUPT"
-    elif state.account_code == "999" or (
-        is_uncertain_item_merchant(state.raw_merchant_name)
-        and not (state.counterparty_info or "").strip()
-    ):
+    elif is_uncertain_item_merchant(state.raw_merchant_name) and not (
+        state.counterparty_info or ""
+    ).strip():
         state.require_human_review = True
         state.interrupt_reason = "MISSING_PG_OR_MART_ITEM_MEMO"
+        state.next_action = "INTERRUPT"
+    elif state.account_code == "999":
+        state.require_human_review = True
+        state.interrupt_reason = "UNKNOWN_MERCHANT_INDUSTRY_REVIEW"
         state.next_action = "INTERRUPT"
     elif state.llm_confidence < state.confidence_threshold:
         state.require_human_review = True
@@ -888,7 +969,13 @@ async def resume_transaction_workflow(
     if request.non_deduct_reason is not None:
         state.non_deduct_reason = request.non_deduct_reason.strip() or None
 
-    if state.account_code == "813":
+    if state.account_code == "900":
+        state.vat_deduction_type = "NON_DEDUCTIBLE"
+        state.non_deduct_reason = "PERSONAL_USE"
+        state.is_vehicle_expense = False
+        if not (state.counterparty_info or "").strip():
+            state.counterparty_info = generate_default_memo("900", state.raw_merchant_name)
+    elif state.account_code == "813":
         state.vat_deduction_type = "NON_DEDUCTIBLE"
         state.non_deduct_reason = "ENTERTAINMENT"
         state.is_vehicle_expense = False

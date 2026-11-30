@@ -27,6 +27,7 @@ PHASE_TEST_MAPPING = {
     "Phase 9": ["tests/test_cloud_storage.py"],
     "Phase 10": ["tests/test_bq_graph.py"],
     "Phase 11": ["tests/test_phase11_verification.py"],
+    "Phase 12": ["tests/test_merchant_agent.py"],
 }
 
 REQUIRED_CHECKLIST_SECTIONS = [

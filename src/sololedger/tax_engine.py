@@ -13,6 +13,148 @@ def _normalize_merchant_text(text: Optional[str]) -> str:
     return unicodedata.normalize("NFKC", text or "").strip()
 
 
+_CORP_ENTITY_TOKEN_RE = re.compile(
+    r"\(\s*주\s*\)|㈜|주식회사|\(\s*유\s*\)|유한책임회사|유한회사|사단법인|재단법인|"
+    r"\s+주식회$|\s+주식$|\s+유한회$",
+    re.IGNORECASE,
+)
+_UNCLOSED_TRAILING_PAREN_RE = re.compile(r"\([^)]*$")
+_NON_CORE_SEP_RE = re.compile(r"[\s\u3000\-_()\[\].,/&·'\"`]+")
+
+
+def normalize_core_merchant_name(merchant_name: Optional[str]) -> str:
+    """Normalize merchant text to a canonical core key stripping legal suffixes & fullwidth noise.
+
+    Examples:
+      - '（주）오아시스' / '(주)오아시스' / '주식회사 오아시스' -> '오아시스'
+      - '대원할인마트 주식회' / '대원할인마트 주식회사' -> '대원할인마트'
+      - '(주) 씨앤에스자산관리' -> '씨앤에스자산관리'
+    """
+    norm = _normalize_merchant_text(merchant_name)
+    if not norm or norm == "미상가맹점":
+        return ""
+    stripped = _CORP_ENTITY_TOKEN_RE.sub(" ", norm)
+    stripped = _UNCLOSED_TRAILING_PAREN_RE.sub(" ", stripped)
+    core = _NON_CORE_SEP_RE.sub("", stripped).lower()
+    return core
+
+
+def build_merchant_cluster_key(
+    merchant_name: Optional[str],
+    biz_reg_no: Optional[str] = None,
+) -> str:
+    """Build a stable merchant cluster key safe against shared PG gateway business numbers."""
+    core = normalize_core_merchant_name(merchant_name)
+    clean_biz = re.sub(r"\D", "", str(biz_reg_no or ""))
+    if core and not core.isdigit():
+        return f"CORENAME:{core[:96]}"
+    if len(clean_biz) == 10:
+        return f"BIZ:{clean_biz}"
+    fallback = _NON_CORE_SEP_RE.sub("", _normalize_merchant_text(merchant_name)).lower()
+    return f"CORENAME:{(fallback or 'unknown')[:96]}"
+
+
+def upsert_merchant_industry_profile(
+    cursor: sqlite3.Cursor,
+    merchant_name: Optional[str],
+    biz_reg_no: Optional[str] = None,
+    biz_category: Optional[str] = None,
+    biz_item: Optional[str] = None,
+) -> Optional[str]:
+    """Persist Hometax 업태 (biz_category) and 종목/업종 (biz_item) into merchant_tax_profiles."""
+    cat = (biz_category or "").strip() or None
+    item = (biz_item or "").strip() or None
+    if not cat and not item:
+        return None
+
+    m_disp = _normalize_merchant_text(merchant_name) or "미상가맹점"
+    core = normalize_core_merchant_name(m_disp) or m_disp[:80].lower()
+    clean_biz = re.sub(r"\D", "", str(biz_reg_no or ""))
+    resolved_biz = clean_biz if len(clean_biz) == 10 else None
+    cluster_key = build_merchant_cluster_key(m_disp, resolved_biz)
+
+    try:
+        cursor.execute(
+            """
+            INSERT INTO merchant_tax_profiles (
+                cluster_key, biz_reg_no, canonical_merchant_name, normalized_core_name,
+                biz_category, biz_item, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(cluster_key) DO UPDATE SET
+                biz_reg_no = COALESCE(excluded.biz_reg_no, merchant_tax_profiles.biz_reg_no),
+                canonical_merchant_name = CASE
+                    WHEN LENGTH(excluded.canonical_merchant_name)
+                       > LENGTH(merchant_tax_profiles.canonical_merchant_name)
+                    THEN excluded.canonical_merchant_name
+                    ELSE merchant_tax_profiles.canonical_merchant_name
+                END,
+                biz_category = COALESCE(excluded.biz_category, merchant_tax_profiles.biz_category),
+                biz_item = COALESCE(excluded.biz_item, merchant_tax_profiles.biz_item),
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (cluster_key, resolved_biz, m_disp[:100], core[:100], cat, item),
+        )
+    except sqlite3.OperationalError:
+        return None
+    return cluster_key
+
+
+def lookup_merchant_industry_profile(
+    cursor: sqlite3.Cursor,
+    merchant_name: Optional[str],
+    biz_reg_no: Optional[str] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Retrieve persisted (biz_category, biz_item) from merchant_tax_profiles if available."""
+    cluster_key = build_merchant_cluster_key(merchant_name, biz_reg_no)
+    clean_biz = re.sub(r"\D", "", str(biz_reg_no or ""))
+    try:
+        cursor.execute(
+            "SELECT biz_category, biz_item FROM merchant_tax_profiles WHERE cluster_key = ?",
+            (cluster_key,),
+        )
+        row = cursor.fetchone()
+        if row and (row[0] or row[1]):
+            return row[0], row[1]
+
+        core = normalize_core_merchant_name(merchant_name)
+        if core:
+            cursor.execute(
+                """
+                SELECT biz_category, biz_item
+                FROM merchant_tax_profiles
+                WHERE normalized_core_name = ?
+                  AND (biz_category IS NOT NULL OR biz_item IS NOT NULL)
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (core,),
+            )
+            row = cursor.fetchone()
+            if row and (row[0] or row[1]):
+                return row[0], row[1]
+
+        if len(clean_biz) == 10 and not _PG_GATEWAY_GUARD_RE.search(
+            _normalize_merchant_text(merchant_name)
+        ):
+            cursor.execute(
+                """
+                SELECT biz_category, biz_item, normalized_core_name
+                FROM merchant_tax_profiles
+                WHERE biz_reg_no = ?
+                  AND (biz_category IS NOT NULL OR biz_item IS NOT NULL)
+                ORDER BY updated_at DESC
+                LIMIT 2
+                """,
+                (clean_biz,),
+            )
+            b_rows = cursor.fetchall()
+            if len(b_rows) == 1:
+                return b_rows[0][0], b_rows[0][1]
+    except sqlite3.OperationalError:
+        return None, None
+    return None, None
+
+
 def calculate_supply_and_vat(
     total_amount: int, vat_deduction_type: str = "DEDUCTIBLE"
 ) -> Tuple[int, int]:
@@ -83,7 +225,8 @@ _BUILTIN_INSURANCE_RE = re.compile(
     re.IGNORECASE,
 )
 _BUILTIN_TRAVEL_RE = re.compile(
-    r"(항공|고속버스|시외버스|공항버스|시내버스|마을버스|광역버스|시티투어|"
+    r"(항공|진에어|대한항공|아시아나|제주항공|티웨이|에어부산|에어서울|이스타항공|에어로케이|에어프레미아|"
+    r"고속버스|시외버스|공항버스|시내버스|마을버스|광역버스|시티투어|"
     r"교통[\s\-_]*(?:버스|지하철|전철|택시)|대중교통|후불교통|"
     r"(?:^|\s)지하철\s*\d+건|도시철도|서울교통공사|부산교통공사|인천교통공사|"
     r"대구교통공사|광주교통공사|대전교통공사|신분당선|공항철도|"
@@ -97,6 +240,7 @@ _BUILTIN_TRAVEL_RE = re.compile(
 )
 _BUILTIN_UNCERTAIN_ITEM_RE = re.compile(
     r"(엔에이치엔케이씨피|NHNKCP|한국정보통신|스마트로|케이에스넷|KSNET|나이스페이|\(주\)\s*다날|"
+    r"유피소프트|비버웍스|비플페이|오더퀸|테이블매니저|메뉴잇|티오더|"
     r"쿠팡|네이버페이|네이버파이낸셜|알리익스프레스|이니시스|토스페이먼츠|카카오페이|카카오모빌리티|"
     r"PAYCO|페이코|스마일페이|십일번가|11번가|지마켓|옥션|무신사|"
     r"이마트(?!24)|홈플러스|롯데마트|롯데쇼핑|신세계|아울렛|애플아울렛|"
@@ -107,8 +251,15 @@ _BUILTIN_UNCERTAIN_ITEM_RE = re.compile(
     r"주식회사\s*우리카드|서울특별시|예봄교회|주식회사\s*송핫)",
     re.IGNORECASE,
 )
+_MUNICIPAL_TRUNCATED_FACILITY_PATTERN = (
+    r"(?:서울특별시|부산광역시|인천광역시|대구광역시|광주광역시|대전광역시|울산광역시)"
+    r"\s*[가-힣]{1,5}(?:구|군)\s*(?:시설|도시|시)$"
+)
 _BUILTIN_VEHICLE_EXTRA_RE = re.compile(
-    r"(샤인에너비스|영원석유|삼성에너지|제트라인모터스|아마노코리아|시설관리공단|도시관리공단|관리공단|단지\s*관리단)",
+    rf"(샤인에너비스|영원석유|삼성에너지|제트라인모터스|아마노코리아|"
+    rf"시설관리공단|도시관리공단|관리공단|시설관리$|도시관리$|구도시$|단지\s*관리단|"
+    rf"{_MUNICIPAL_TRUNCATED_FACILITY_PATTERN}|"
+    rf"LPG충전소|전기차충전|수소충전|가스충전소)",
     re.IGNORECASE,
 )
 _BUILTIN_ENTERTAINMENT_RE = re.compile(
@@ -128,7 +279,8 @@ _BUILTIN_SITE_SUBCONTRACT_RE = re.compile(
 _BUILTIN_SERVICE_FEE_RE = re.compile(
     r"(알림서비스|연회비|문자서비스|인증수수료|스카이라이프|케이티에이치|"
     r"HCN|우정사업본부|우체국|네이버플러스|와우\s*멤버십|와우멤버십|일상케어|안심케어|나이스_마이홈|"
-    r"법원행정처|인터넷등기소|대법원)",
+    r"법원행정처|인터넷등기소|대법원|행정복지센터|주민센터|세무서|특허청|"
+    r"(?<!시설관리)(?<!도시관리)(?:구청|군청|시청)$)",
     re.IGNORECASE,
 )
 _BUILTIN_RESTAURANT_RE = re.compile(
@@ -197,11 +349,12 @@ _UNCERTAIN_FOOD_TENANT_GUARD_RE = re.compile(
 _PG_GATEWAY_GUARD_RE = re.compile(
     r"(쿠팡(?!이츠)|네이버페이|네이버파이낸셜|카카오페이|토스페이먼츠|이니시스|나이스페이|"
     r"NHNKCP|엔에이치엔케이씨피|케이에스넷|KSNET|스마트로|페이코|PAYCO|스마일페이|"
+    r"유피소프트|비버웍스|비플페이|오더퀸|테이블매니저|메뉴잇|티오더|"
     r"11번가|십일번가|지마켓|옥션|알리익스프레스|\(주\)\s*다날)",
     re.IGNORECASE,
 )
 _MUNICIPAL_FACILITY_GUARD_RE = re.compile(
-    r"(시설관리공단|도시관리공단|관리공단|구도시$)",
+    rf"(시설관리공단|도시관리공단|관리공단|시설관리$|도시관리$|구도시$|{_MUNICIPAL_TRUNCATED_FACILITY_PATTERN})",
     re.IGNORECASE,
 )
 
@@ -324,6 +477,15 @@ def _classify_by_hometax_industry(
     return None
 
 
+def _extract_core_from_learned_pattern(pattern: str) -> str:
+    """Extract normalized core merchant name from an exact learned pattern like '^...$'."""
+    if not pattern.startswith("^") or not pattern.endswith("$"):
+        return ""
+    body = pattern[1:-1]
+    unescaped = re.sub(r"\\(.)", r"\1", body)
+    return normalize_core_merchant_name(unescaped)
+
+
 def evaluate_tax_rules(
     cursor: sqlite3.Cursor,
     merchant_name: str,
@@ -334,6 +496,8 @@ def evaluate_tax_rules(
     """Evaluate merchant_name against active tax_classification_rules and cached merchant data."""
     raw_txt = merchant_name or ""
     m_txt = _normalize_merchant_text(raw_txt)
+    input_core = normalize_core_merchant_name(raw_txt)
+    input_uncertain = is_uncertain_item_merchant(m_txt)
 
     # 1. User-learned exact rules (priority < 10) always take top precedence
     cursor.execute(
@@ -354,7 +518,16 @@ def evaluate_tax_rules(
         vehicle_flag,
         memo_prompt,
     ) in cursor.fetchall():
-        if re.search(pattern, raw_txt, re.IGNORECASE) or re.search(pattern, m_txt, re.IGNORECASE):
+        direct_hit = bool(
+            re.search(pattern, raw_txt, re.IGNORECASE)
+            or re.search(pattern, m_txt, re.IGNORECASE)
+        )
+        core_hit = False
+        if not direct_hit and input_core and len(input_core) >= 2 and not input_uncertain:
+            pat_core = _extract_core_from_learned_pattern(pattern)
+            if pat_core and pat_core == input_core:
+                core_hit = True
+        if direct_hit or core_hit:
             learned_vat = (
                 "PENDING"
                 if acc_code == "999"
@@ -575,7 +748,10 @@ def evaluate_tax_rules(
             "require_memo_prompt": False,
         }
     elif matched_result is None:
-        matched_result = _classify_by_hometax_industry(biz_category, biz_item)
+        eff_cat, eff_item = biz_category, biz_item
+        if not eff_cat and not eff_item:
+            eff_cat, eff_item = lookup_merchant_industry_profile(cursor, merchant_name, biz_reg_no)
+        matched_result = _classify_by_hometax_industry(eff_cat, eff_item)
 
     if matched_result is None:
         matched_result = {
@@ -630,9 +806,21 @@ def generate_default_memo(
             return "하이패스 통행료"
         if "자동차세" in m_name:
             return "업무용승용차 자동차세 납부"
-        if any(
-            k in m_name
-            for k in ("주차", "파크", "파킹", "아마노", "시설관리공단", "도시관리공단", "관리공단", "관리단")
+        if (
+            any(
+                k in m_name
+                for k in (
+                    "주차",
+                    "파크",
+                    "파킹",
+                    "아마노",
+                    "시설관리공단",
+                    "도시관리공단",
+                    "관리공단",
+                    "관리단",
+                )
+            )
+            or _MUNICIPAL_FACILITY_GUARD_RE.search(m_name)
         ):
             return "차량 주차료"
         if any(k in m_name for k in ("정비", "스피드메이트", "오토큐", "모터스", "타이어", "세차")):
@@ -641,7 +829,22 @@ def generate_default_memo(
     if account_code == "811":
         return "현장 시공·디자인 업무 식대 및 복리후생"
     if account_code == "812":
-        if "항공" in m_name:
+        if any(
+            k in m_name
+            for k in (
+                "항공",
+                "진에어",
+                "대한항공",
+                "아시아나",
+                "제주항공",
+                "티웨이",
+                "에어부산",
+                "에어서울",
+                "이스타항공",
+                "에어로케이",
+                "에어프레미아",
+            )
+        ):
             return "출장·여비 항공권 발권"
         if "해운" in m_name:
             return "출장·여비 선박권 발권"
@@ -678,6 +881,10 @@ def generate_default_memo(
     if account_code == "831":
         if any(k in m_name for k in ("법원행정처", "인터넷등기소", "대법원")):
             return "법인 등기부등본·제증명 발급 수수료"
+        if any(
+            k in m_name for k in ("행정복지센터", "주민센터", "세무서", "특허청")
+        ) or m_name.endswith(("구청", "군청", "시청")):
+            return "관공서 제증명 발급 및 행정 수수료"
         if "알림서비스" in m_name:
             return "법인카드 알림서비스 수수료"
         if "우체국" in m_name or "우정사업본부" in m_name:

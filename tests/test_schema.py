@@ -14,6 +14,7 @@ def test_core_tables_exist(db_conn):
         "tax_classification_rules",
         "workflow_checkpoints",
         "tax_export_history",
+        "merchant_tax_profiles",
     }
 
 

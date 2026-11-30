@@ -464,3 +464,74 @@ class BigQueryProvisionRequest(BaseModel):
     project_id: Optional[str] = Field(default=None, description="GCP Project ID")
     dataset_id: Optional[str] = Field(default=None, description="BigQuery Dataset ID")
     location: str = Field(default="asia-northeast3", description="BigQuery dataset region")
+
+
+class MerchantBatchClassifyRequest(BaseModel):
+    """Request payload for batch merchant-based AI/rule tax classification across 999 clusters."""
+
+    apply_policy: str = Field(
+        default="auto_high_confidence",
+        description=(
+            "Application policy: 'auto_high_confidence' (auto-apply safe high-confidence general "
+            "expenses and queue ambiguous/900/813/PG), 'queue_only' (stage all in review queue), "
+            "or 'deterministic_only' (rules + Hometax industry + offline heuristics without LLM)"
+        ),
+    )
+    use_search_grounding: bool = Field(
+        default=True,
+        description="Enable Google Search Grounding when querying Gemini for unknown merchants",
+    )
+    confidence_threshold: float = Field(
+        default=0.85,
+        ge=0.0,
+        le=1.0,
+        description="Minimum confidence score required for auto_high_confidence ledger updates",
+    )
+    max_clusters: int = Field(
+        default=100,
+        ge=1,
+        le=300,
+        description="Maximum distinct unclassified merchant clusters to evaluate in one batch",
+    )
+    year_month: Optional[str] = Field(
+        default=None,
+        description="Optional YYYYMM target month filter (None or 'ALL' scans all periods)",
+    )
+    force_reanalyze: bool = Field(
+        default=False,
+        description="Re-run inference even for clusters already in PENDING_REVIEW or DISMISSED",
+    )
+
+
+class MerchantClusterReviewRequest(BaseModel):
+    """Request payload for approving, excluding (900), or dismissing merchant review queue items."""
+
+    cluster_keys: List[str] = Field(
+        ...,
+        min_length=1,
+        description="Target merchant cluster_key identifiers (e.g. ['CORENAME:오앤콩'])",
+    )
+    action: str = Field(
+        default="approve",
+        description="Review decision: 'approve', 'exclude_900', or 'dismiss'",
+    )
+    account_code: Optional[str] = Field(
+        default=None,
+        description="Optional override account code when approving (defaults to suggested_account_code)",
+    )
+    vat_deduction_type: Optional[str] = Field(
+        default=None,
+        description="Optional override VAT deduction type (DEDUCTIBLE, NON_DEDUCTIBLE, EXEMPT)",
+    )
+    non_deduct_reason: Optional[str] = Field(
+        default=None,
+        description="Optional override non-deductible reason code",
+    )
+    counterparty_info: Optional[str] = Field(
+        default=None,
+        description="Optional override accounting memo / attendee note",
+    )
+    learn_rule: bool = Field(
+        default=True,
+        description="Persist priority-5 learned merchant rule for single-purpose merchants",
+    )

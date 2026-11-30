@@ -121,6 +121,35 @@ CREATE TABLE IF NOT EXISTS tax_export_history (
 
 CREATE INDEX IF NOT EXISTS idx_export_hist_ym ON tax_export_history(year_month, export_id DESC);
 
+-- 7. Merchant Industry & AI Classification Profile / Review Queue Table (Additive Zero-Mutation Extension)
+CREATE TABLE IF NOT EXISTS merchant_tax_profiles (
+    cluster_key VARCHAR(120) PRIMARY KEY, -- 'CORENAME:<normalized>' or 'BIZ:<10digits>'
+    biz_reg_no VARCHAR(10),
+    canonical_merchant_name VARCHAR(100) NOT NULL,
+    normalized_core_name VARCHAR(100) NOT NULL,
+    biz_category VARCHAR(100), -- Hometax 업태 persisted across reclassifications
+    biz_item VARCHAR(100), -- Hometax 종목/업종 persisted across reclassifications
+    inferred_industry VARCHAR(150), -- Search-grounded or rule-inferred business summary
+    suggested_account_code VARCHAR(20),
+    suggested_account_name VARCHAR(50),
+    suggested_vat_type VARCHAR(20),
+    suggested_non_deduct_reason VARCHAR(50),
+    suggested_memo VARCHAR(200),
+    confidence NUMERIC(4, 2) NOT NULL DEFAULT 0.0,
+    inference_source VARCHAR(30) NOT NULL DEFAULT 'UNANALYZED',
+    grounding_summary TEXT,
+    grounding_sources_json TEXT,
+    review_status VARCHAR(20) NOT NULL DEFAULT 'UNANALYZED', -- UNANALYZED, AUTO_APPLIED, PENDING_REVIEW, APPROVED, DISMISSED
+    tx_count INTEGER NOT NULL DEFAULT 0,
+    total_amount_sum INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_mtp_biz_reg_no ON merchant_tax_profiles(biz_reg_no);
+CREATE INDEX IF NOT EXISTS idx_mtp_norm_core ON merchant_tax_profiles(normalized_core_name);
+CREATE INDEX IF NOT EXISTS idx_mtp_review_status ON merchant_tax_profiles(review_status);
+
 -- Initial Seed Data for 1-Person Corporation Tax Rules (Firefly III-style expanded ruleset)
 DELETE FROM tax_classification_rules
 WHERE priority IN (10, 20, 25, 30, 35, 38, 40);

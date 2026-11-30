@@ -24,7 +24,7 @@ def test_verify_engineering_graph_passes_on_repo_and_frozen_mode(tmp_path, monke
     sm = report["summary"]
     assert sm["cycle_count"] == 0
     assert sm["untested_module_count"] == 0
-    assert sm["autowire_verified_count"] == 5
+    assert sm["autowire_verified_count"] == 7
     assert sm["sqlite_table_count"] >= 5
     assert sm["state_graph_node_count"] == 6
     assert sm["bq_table_count"] == 9
@@ -233,7 +233,7 @@ def test_engineering_graph_and_bigquery_status_endpoints_and_dashboard(monkeypat
     assert g_res.status_code == 200
     g_data = g_res.json()
     assert g_data["passed"] is True
-    assert g_data["summary"]["autowire_verified_count"] == 5
+    assert g_data["summary"]["autowire_verified_count"] == 7
 
     g_full = client.get("/api/v1/system/engineering-graph?full=true", headers=headers)
     assert g_full.status_code == 200

@@ -83,6 +83,11 @@ from sololedger.exporters import (
 )
 from sololedger.graph_engineering import verify_engineering_graph
 from sololedger.importers import decode_csv_bytes, import_and_reconcile_hometax_csv
+from sololedger.merchant_agent import (
+    list_merchant_classification_queue,
+    review_merchant_classification_clusters,
+    run_batch_merchant_classification,
+)
 from sololedger.merchant_service import (
     apply_merchant_tax_status_to_ledger,
     get_or_verify_merchant,
@@ -106,6 +111,8 @@ from sololedger.models import (
     CloudSyncActionRequest,
     CloudSyncApplySnapshotRequest,
     HometaxCsvImportRequest,
+    MerchantBatchClassifyRequest,
+    MerchantClusterReviewRequest,
     MerchantVerifyRequest,
     MobileLoginRequest,
     NasBackupRequest,
@@ -1307,6 +1314,75 @@ async def resume_transaction_workflow_endpoint(
             return outcome
         except ValueError as e:
             raise HTTPException(status_code=404, detail=str(e)) from e
+    finally:
+        conn.close()
+
+
+@app.get("/api/v1/workflows/merchants/queue")
+async def list_merchant_classification_queue_endpoint(
+    status_filter: str = Query(default="ALL"),
+    year_month: Optional[str] = Query(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """List unclassified ('999') merchant clusters and AI/rule classification recommendations."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            return list_merchant_classification_queue(
+                cursor,
+                status_filter=status_filter,
+                year_month=year_month,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+    finally:
+        conn.close()
+
+
+@app.post("/api/v1/workflows/merchants/batch-classify")
+async def batch_classify_merchants_endpoint(
+    request: Optional[MerchantBatchClassifyRequest] = Body(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Run deduplicated Search-Grounded / rule batch classification across 999 merchant clusters."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            outcome = await run_batch_merchant_classification(cursor, request=request)
+            conn.commit()
+            return outcome
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+    finally:
+        conn.close()
+
+
+@app.post("/api/v1/workflows/merchants/review")
+async def review_merchant_clusters_endpoint(
+    request: MerchantClusterReviewRequest,
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Approve, exclude (900), or dismiss merchant classification review queue clusters."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            outcome = review_merchant_classification_clusters(cursor, request=request)
+            conn.commit()
+            return outcome
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
     finally:
         conn.close()
 

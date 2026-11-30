@@ -381,6 +381,16 @@ class Settings:
         return os.getenv("GEMINI_API_KEY", "")
 
     @property
+    def gemini_model(self) -> str:
+        val = os.getenv("GEMINI_MODEL", "").strip()
+        return val or "gemini-2.5-flash"
+
+    @property
+    def gemini_search_grounding(self) -> bool:
+        raw = os.getenv("GEMINI_SEARCH_GROUNDING", "true").strip().lower()
+        return raw not in ("0", "false", "no", "off")
+
+    @property
     def schema_path(self) -> Path:
         custom = os.getenv("SOLOLEDGER_SCHEMA_PATH")
         return Path(custom) if custom else DEFAULT_SCHEMA_PATH

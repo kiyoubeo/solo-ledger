@@ -113,7 +113,7 @@ async def parse_receipt_image_with_vision(
             raw_response={"mode": "OFFLINE_FALLBACK", "mime_type": clean_mime},
         )
 
-    model_name = os.getenv("GEMINI_VISION_MODEL", "gemini-2.0-flash").strip() or "gemini-2.0-flash"
+    model_name = os.getenv("GEMINI_VISION_MODEL", "").strip() or settings.gemini_model
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
         f"{model_name}:generateContent"

@@ -28,6 +28,7 @@ from sololedger.tax_engine import (
     generate_default_memo,
     is_uncertain_item_merchant,
     learn_merchant_rule,
+    normalize_core_merchant_name,
 )
 from sololedger.telegram_bot import _detect_memo_account_override, _refresh_receipt_archived_filename
 from sololedger.vehicle_tracker import get_vehicle_expense_summary
@@ -179,17 +180,31 @@ def update_transaction_classification(
             resolved_vat_type,
             resolved_reason,
         )
+        target_raw_m = str(row["raw_merchant_name"] or "")
+        target_core_m = normalize_core_merchant_name(target_raw_m)
         cursor.execute(
             """
-            SELECT tx_id, total_amount, supply_value, vat_amount, vat_deduction_type, counterparty_info
+            SELECT tx_id, raw_merchant_name, total_amount, supply_value, vat_amount,
+                   vat_deduction_type, counterparty_info
             FROM card_transactions
-            WHERE raw_merchant_name = ?
-              AND tx_id != ?
+            WHERE tx_id != ?
               AND account_code = '999'
             """,
-            (row["raw_merchant_name"], tx_id),
+            (tx_id,),
         )
-        peer_rows = cursor.fetchall()
+        candidate_peers = cursor.fetchall()
+        peer_rows = []
+        for cand in candidate_peers:
+            cand_m = str(cand["raw_merchant_name"] or "")
+            if cand_m == target_raw_m:
+                peer_rows.append(cand)
+            elif (
+                target_core_m
+                and len(target_core_m) >= 2
+                and normalize_core_merchant_name(cand_m) == target_core_m
+                and not is_uncertain_item_merchant(cand_m)
+            ):
+                peer_rows.append(cand)
         for peer in peer_rows:
             peer_exempt = (
                 peer["vat_deduction_type"] == "EXEMPT"
@@ -350,6 +365,7 @@ _SYSTEM_AUTO_MEMOS = {
     "출장·여비 선박권 발권",
     "출장·여비 여행플랫폼 수수료",
     "법인 등기부등본·제증명 발급 수수료",
+    "관공서 제증명 발급 및 행정 수수료",
     "사적사용·가사경비 제외 (대표자 가지급금/가수금 정산)",
 }
 
@@ -2162,6 +2178,11 @@ def render_dashboard_html(
         <button onclick="openCoupangModal()">🛒 쿠팡 주문·영수증 자동매칭</button>
         <button onclick="importPhoneSms()">USB 휴대폰 문자 가져오기</button>
         <button onclick="reapplyRules()">스마트 자동분류 실행</button>
+        <button id="btn-open-merchant-agent-modal" style="background:#4f46e5;"
+                title="미분류(999) 가맹점을 클러스터링하여 웹 검색·업종 기반으로 추론하고 승인 큐에서 일괄 확정합니다"
+                onclick="openMerchantAgentModal()">
+          🤖 상호명 AI 분류 · 승인큐
+        </button>
         <button id="btn-auto-process-cancellations" style="background:#dc2626;"
                 title="음수('- 금액') 취소·부분취소 카드 내역을 원거래와 자동 매칭하여 계정·부가세 상계 처리합니다"
                 onclick="autoProcessCanceledTransactions('auto_offset')">
@@ -3014,6 +3035,9 @@ def render_dashboard_html(
             <option value="900">900 경비제외(가지급금/사적사용)</option>
           </select>
           <input type="text" id="wf-resume-memo" style="width:180px;" placeholder="소명 적요 입력" />
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="wf-resume-learn-chk" checked /> 동일상호 자동학습
+          </label>
           <button id="btn-resume-wf-graph" class="secondary"
                   onclick="resumeTxWorkflowFromModal()">⏯️ 중단 체크포인트 재개</button>
         </div>
@@ -3036,9 +3060,76 @@ def render_dashboard_html(
           <button id="btn-run-eng-graph" style="background:#475569;"
                   onclick="runEngineeringGraphCheck()">🏗️ 파이프라인·코드 그래프 검증</button>
         </div>
-        <div id="bq-graph-results" style="margin-top:8px; font-size:12px; color:#334155;">
-          스냅샷 백업 결과 및 다년도 BigQuery 지식그래프 분석 요약이 표시됩니다.
+          <div id="bq-graph-results" style="margin-top:8px; font-size:12px; color:#334155;">
+            스냅샷 백업 결과 및 다년도 BigQuery 지식그래프 분석 요약이 표시됩니다.
+          </div>
         </div>
+      </div>
+    </div>
+
+  <div id="merchant-agent-modal-backdrop" class="modal-backdrop no-print"
+       onclick="onMerchantAgentBackdropClick(event)">
+    <div class="modal-card" style="max-width:980px;">
+      <div class="modal-header">
+        <strong>🤖 상호명 기반 세무회계 분류 에이전트 &amp; 승인 큐 ({comp_name_esc})</strong>
+        <button class="secondary" onclick="closeMerchantAgentModal()">✕ 닫기</button>
+      </div>
+      <div class="slip-box" style="background:#eef2ff; border-color:#a5b4fc; margin-bottom:10px; font-size:12.5px;">
+        <strong>💡 3단계 지능형 상호 분류 &amp; 세무 안전 가드:</strong><br/>
+        • 미분류(<code>999</code>) 전표를 <strong>정규화 코어 상호 단위</strong>로 묶어 중복 없이 업태·종목 및
+          <strong>Google 웹 검색(Search Grounding)</strong> 업종 추론을 수행합니다.<br/>
+        • 가사경비 의심(<code>900 경비제외</code>)·접대비(<code>813</code>)·복합품목 PG/마트는<br/>
+          무인 자동확정에서 제외되어 아래 승인 큐에서 대표자 확인 후 안전하게 일괄 반영·학습됩니다.
+      </div>
+      <div class="slip-box" style="margin-bottom:10px;">
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <label style="font-size:12px; font-weight:700;">실행 정책:</label>
+          <select id="ma-apply-policy" style="min-width:250px;">
+            <option value="auto_high_confidence">
+              고신뢰 일반경비 자동확정 + 모호/900/PG 승인큐 적재 (권장)
+            </option>
+            <option value="queue_only">원장 변경 없이 전건 승인큐 추천안만 생성</option>
+            <option value="deterministic_only">규칙·홈택스 업종·오프라인 휴리스틱만 실행 (무비용)</option>
+          </select>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="ma-grounding-chk" checked /> 웹 검색(Search Grounding)
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="ma-force-reanalyze-chk" /> 보류건 재분석
+          </label>
+          <button id="btn-run-merchant-batch" style="background:#4f46e5; font-weight:700;"
+                  onclick="runMerchantBatchClassify()">▶ 미분류 가맹점 일괄 분석 실행</button>
+        </div>
+      </div>
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;
+                  flex-wrap:wrap; margin-bottom:8px;">
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <label style="font-size:12px; font-weight:700;">큐 상태 필터:</label>
+          <select id="ma-status-filter" onchange="loadMerchantAgentQueue()">
+            <option value="ALL">전체 보기</option>
+            <option value="PENDING_REVIEW">검토 대기 (PENDING_REVIEW)</option>
+            <option value="UNANALYZED">미분석 (UNANALYZED)</option>
+            <option value="AUTO_APPLIED">자동 확정됨 (AUTO_APPLIED)</option>
+            <option value="APPROVED">사용자 승인됨 (APPROVED)</option>
+            <option value="DISMISSED">보류됨 (DISMISSED)</option>
+          </select>
+          <button type="button" class="secondary" style="padding:5px 10px; font-size:12px;"
+                  onclick="loadMerchantAgentQueue()">🔄 목록 새로고침</button>
+        </div>
+        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+          <button type="button" style="background:#15803d; padding:5px 10px; font-size:12px; font-weight:700;"
+                  onclick="reviewSelectedMerchantClusters('approve')">✅ 선택 가맹점 일괄 승인·학습</button>
+          <button type="button" style="background:#b91c1c; padding:5px 10px; font-size:12px; font-weight:700;"
+                  onclick="reviewSelectedMerchantClusters('exclude_900')">🚫 선택 900 경비제외</button>
+          <button type="button" class="secondary" style="padding:5px 10px; font-size:12px;"
+                  onclick="reviewSelectedMerchantClusters('dismiss')">⏸️ 선택 보류</button>
+        </div>
+      </div>
+      <div id="ma-queue-summary" style="font-size:12px; color:#334155; margin-bottom:8px;">
+        가맹점 분류 큐를 불러오는 중...
+      </div>
+      <div id="ma-queue-table-wrap"
+           style="max-height:420px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:8px; background:#fff;">
       </div>
     </div>
   </div>
@@ -7218,6 +7309,7 @@ def render_dashboard_html(
       const txEl = document.getElementById('wf-tx-id');
       const accEl = document.getElementById('wf-resume-acc');
       const memoEl = document.getElementById('wf-resume-memo');
+      const learnChk = document.getElementById('wf-resume-learn-chk');
       const outEl = document.getElementById('wf-graph-results');
       const rawId = txEl ? String(txEl.value || '').replace(/[^0-9]/g, '') : '';
       if (!rawId) {{
@@ -7234,7 +7326,7 @@ def render_dashboard_html(
           body: JSON.stringify({{
             account_code: accEl ? accEl.value : '830',
             counterparty_info: memoEl && memoEl.value.trim() ? memoEl.value.trim() : null,
-            learn_rule: false
+            learn_rule: learnChk ? !!learnChk.checked : true
           }})
         }});
         const d = await res.json();
@@ -7678,6 +7770,300 @@ def render_dashboard_html(
       }} finally {{
         if (btn) btn.disabled = false;
       }}
+    }}
+
+    const MERCHANT_AGENT_ACCOUNT_OPTIONS = [
+      ['501', '501 원재료비'],
+      ['511', '511 외주용역비'],
+      ['811', '811 복리후생비'],
+      ['812', '812 여비교통비'],
+      ['813', '813 기업업무추진비'],
+      ['821', '821 보험료'],
+      ['822', '822 차량유지비'],
+      ['826', '826 도서인쇄비'],
+      ['830', '830 소모품비'],
+      ['831', '831 지급수수료'],
+      ['212', '212 비품'],
+      ['900', '900 경비제외'],
+      ['999', '999 미분류']
+    ];
+
+    function openMerchantAgentModal() {{
+      const el = document.getElementById('merchant-agent-modal-backdrop');
+      if (el) el.style.display = 'flex';
+      loadMerchantAgentQueue();
+    }}
+
+    function closeMerchantAgentModal() {{
+      const el = document.getElementById('merchant-agent-modal-backdrop');
+      if (el) el.style.display = 'none';
+    }}
+
+    function onMerchantAgentBackdropClick(ev) {{
+      if (ev && ev.target && ev.target.id === 'merchant-agent-modal-backdrop') {{
+        closeMerchantAgentModal();
+      }}
+    }}
+
+    function toggleAllMerchantQueueChecks(masterEl) {{
+      const checked = !!(masterEl && masterEl.checked);
+      document.querySelectorAll('.ma-cluster-chk').forEach((chk) => {{
+        chk.checked = checked;
+      }});
+    }}
+
+    function renderMerchantAgentQueueTable(data) {{
+      const sumEl = document.getElementById('ma-queue-summary');
+      const wrapEl = document.getElementById('ma-queue-table-wrap');
+      if (!wrapEl) return;
+      const counts = data.counts_by_status || {{}};
+      if (sumEl) {{
+        sumEl.innerHTML = '활성 미분류 클러스터: <strong>'
+          + Number(data.total_active_999_clusters || 0) + '개</strong> ('
+          + Number(data.total_active_999_tx_count || 0) + '건) · '
+          + '검토대기: <strong>' + Number(counts.PENDING_REVIEW || 0) + '</strong> · '
+          + '미분석: <strong>' + Number(counts.UNANALYZED || 0) + '</strong> · '
+          + '자동확정: <strong>' + Number(counts.AUTO_APPLIED || 0) + '</strong> · '
+          + '승인됨: <strong>' + Number(counts.APPROVED || 0) + '</strong> · '
+          + '보류: <strong>' + Number(counts.DISMISSED || 0) + '</strong>';
+      }}
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length === 0) {{
+        wrapEl.innerHTML = '<div style="padding:18px; text-align:center; color:#64748b; font-size:13px;">'
+          + '선택한 필터 조건에 해당하는 가맹점 클러스터가 없습니다.</div>';
+        return;
+      }}
+      let rowsHtml = '<table style="width:100%; border-collapse:collapse; font-size:12px;">'
+        + '<thead style="background:#f8fafc; position:sticky; top:0; z-index:2;">'
+        + '<tr>'
+        + '<th style="padding:7px 6px; width:28px;"><input type="checkbox" '
+        + 'onchange="toggleAllMerchantQueueChecks(this)" /></th>'
+        + '<th style="padding:7px 6px; text-align:left;">대표 상호명 · 사업자</th>'
+        + '<th style="padding:7px 6px; text-align:right;">미분류 건수/금액</th>'
+        + '<th style="padding:7px 6px; text-align:left;">식별 업종 · 검색 근거</th>'
+        + '<th style="padding:7px 6px; text-align:left;">추천 계정과목 · 적요</th>'
+        + '<th style="padding:7px 6px; text-align:center;">신뢰도/상태</th>'
+        + '<th style="padding:7px 6px; text-align:center;">검토 실행</th>'
+        + '</tr></thead><tbody>';
+
+      items.forEach((it, idx) => {{
+        const cKey = String(it.cluster_key || '');
+        const sugCode = String(it.suggested_account_code || '999');
+        const optsHtml = MERCHANT_AGENT_ACCOUNT_OPTIONS.map((pair) => {{
+          const sel = pair[0] === sugCode ? ' selected' : '';
+          return '<option value="' + pair[0] + '"' + sel + '>' + escHtml(pair[1]) + '</option>';
+        }}).join('');
+        const variants = Array.isArray(it.variant_names) ? it.variant_names : [];
+        const varBadge = variants.length > 1
+          ? (' <span style="font-size:10.5px; color:#4f46e5;" title="'
+            + escHtml(variants.join(', ')) + '">(변형 ' + variants.length + '종)</span>')
+          : '';
+        const bizTxt = it.biz_reg_no
+          ? ('<div style="font-size:11px; color:#64748b;">사업자: ' + escHtml(it.biz_reg_no) + '</div>')
+          : '';
+        const indTxt = escHtml(it.inferred_industry || '분석 전');
+        const gSum = it.grounding_summary
+          ? ('<div style="font-size:10.5px; color:#0369a1; margin-top:2px;">🔎 '
+            + escHtml(it.grounding_summary) + '</div>')
+          : '';
+        const srcs = Array.isArray(it.grounding_sources) ? it.grounding_sources : [];
+        const srcLinks = srcs.slice(0, 2).map((s) => {{
+          const u = String(s.url || '');
+          const t = String(s.title || '출처');
+          if (!u) return '';
+          return '<a href="' + escHtml(u) + '" target="_blank" rel="noopener" '
+            + 'style="font-size:10.5px; margin-right:6px; color:#2563eb;">[' + escHtml(t) + ']</a>';
+        }}).join('');
+        const confPct = Math.round(Number(it.confidence || 0) * 100);
+        const confBg = confPct >= 85 ? '#dcfce7' : (confPct >= 70 ? '#fef3c7' : '#f1f5f9');
+        const confFg = confPct >= 85 ? '#166534' : (confPct >= 70 ? '#92400e' : '#475569');
+        const memoVal = escHtml(it.suggested_memo || '');
+        rowsHtml += '<tr style="border-top:1px solid #e2e8f0;">'
+          + '<td style="padding:6px; text-align:center;"><input type="checkbox" class="ma-cluster-chk" '
+          + 'data-idx="' + idx + '" value="' + escHtml(cKey) + '" /></td>'
+          + '<td style="padding:6px;"><strong>' + escHtml(it.canonical_merchant_name || '') + '</strong>'
+          + varBadge + bizTxt + '</td>'
+          + '<td style="padding:6px; text-align:right; white-space:nowrap;"><strong>'
+          + Number(it.active_999_tx_count || 0) + '건</strong><br/>'
+          + Number(it.total_amount_sum || 0).toLocaleString('ko-KR') + '원</td>'
+          + '<td style="padding:6px; max-width:240px;">' + indTxt + gSum + srcLinks + '</td>'
+          + '<td style="padding:6px;">'
+          + '<select id="ma-acc-' + idx + '" style="width:140px; margin-bottom:3px;">'
+          + optsHtml + '</select><br/>'
+          + '<input type="text" id="ma-memo-' + idx + '" value="' + memoVal + '" '
+          + 'placeholder="적요/참석자 입력" style="width:185px; font-size:11.5px;" />'
+          + '</td>'
+          + '<td style="padding:6px; text-align:center; white-space:nowrap;">'
+          + '<span style="background:' + confBg + '; color:' + confFg
+          + '; padding:2px 6px; border-radius:4px; font-weight:700;">' + confPct + '%</span><br/>'
+          + '<span style="font-size:10.5px; color:#64748b;">' + escHtml(it.review_status || '') + '</span>'
+          + '</td>'
+          + '<td style="padding:6px; text-align:center; white-space:nowrap;">'
+          + '<button type="button" data-ckey="' + escHtml(cKey) + '" data-act="approve" '
+          + 'style="background:#15803d; padding:4px 7px; font-size:11px; margin-right:3px;" '
+          + 'onclick="reviewSingleMerchantCluster(' + idx + ', this.dataset.ckey, this.dataset.act)">'
+          + '승인</button>'
+          + '<button type="button" data-ckey="' + escHtml(cKey) + '" data-act="exclude_900" '
+          + 'style="background:#b91c1c; padding:4px 7px; font-size:11px; margin-right:3px;" '
+          + 'onclick="reviewSingleMerchantCluster(' + idx + ', this.dataset.ckey, this.dataset.act)">'
+          + '900제외</button>'
+          + '<button type="button" class="secondary" data-ckey="' + escHtml(cKey) + '" data-act="dismiss" '
+          + 'style="padding:4px 7px; font-size:11px;" '
+          + 'onclick="reviewSingleMerchantCluster(' + idx + ', this.dataset.ckey, this.dataset.act)">'
+          + '보류</button>'
+          + '</td></tr>';
+      }});
+      rowsHtml += '</tbody></table>';
+      wrapEl.innerHTML = rowsHtml;
+    }}
+
+    async function loadMerchantAgentQueue() {{
+      const filterEl = document.getElementById('ma-status-filter');
+      const sumEl = document.getElementById('ma-queue-summary');
+      const stFilter = filterEl ? filterEl.value : 'ALL';
+      if (sumEl) sumEl.textContent = '⏳ 가맹점 분류 큐를 조회하는 중...';
+      try {{
+        const res = await fetch(
+          '/api/v1/workflows/merchants/queue?status_filter=' + encodeURIComponent(stFilter),
+          {{ headers: API_HEADERS }}
+        );
+        const data = await res.json().catch(() => ({{}}));
+        if (!res.ok) {{
+          if (sumEl) {{
+            sumEl.innerHTML = '<span style="color:#b91c1c;">조회 실패: '
+              + escHtml(extractUploadErrorMessage(data, res.status)) + '</span>';
+          }}
+          return;
+        }}
+        renderMerchantAgentQueueTable(data);
+      }} catch (err) {{
+        if (sumEl) sumEl.textContent = '큐 조회 오류: ' + err;
+      }}
+    }}
+
+    async function runMerchantBatchClassify() {{
+      const policyEl = document.getElementById('ma-apply-policy');
+      const gChk = document.getElementById('ma-grounding-chk');
+      const forceChk = document.getElementById('ma-force-reanalyze-chk');
+      const policyVal = policyEl ? policyEl.value : 'auto_high_confidence';
+      const useGrounding = gChk ? !!gChk.checked : true;
+      const forceReanalyze = forceChk ? !!forceChk.checked : false;
+      await runTrackedAction({{
+        title: '⏳ 미분류 가맹점 일괄 AI·업종 분류 진행 중...',
+        stepLabel: '정규화 상호 클러스터링 및 Search Grounding 업종 추론 실행 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/workflows/merchants/batch-classify', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              apply_policy: policyVal,
+              use_search_grounding: useGrounding,
+              force_reanalyze: forceReanalyze
+            }})
+          }});
+          const payload = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(payload, res.status));
+          }}
+          return payload;
+        }},
+        doneTitle: '✅ 상호명 기반 일괄 분류 분석 완료',
+        doneSubtitle: '고신뢰 일반경비는 반영되고, 확인이 필요한 가맹점은 승인 큐에 준비되었습니다.',
+        buildSummary: function(d) {{
+          return '• 분석 클러스터: <strong>' + Number(d.evaluated_clusters || 0) + '개</strong><br/>'
+            + '• 즉시 원장 자동확정: <strong>' + Number(d.auto_applied_clusters || 0)
+            + '개 가맹점 (' + Number(d.auto_applied_tx_count || 0) + '건)</strong><br/>'
+            + '• 승인 큐 검토대기 적재: <strong>' + Number(d.queued_clusters || 0)
+            + '개 가맹점 (' + Number(d.queued_tx_count || 0) + '건)</strong>';
+        }},
+        onConfirm: function() {{
+          loadMerchantAgentQueue();
+        }}
+      }});
+    }}
+
+    async function reviewSingleMerchantCluster(idx, clusterKey, action) {{
+      const accEl = document.getElementById('ma-acc-' + idx);
+      const memoEl = document.getElementById('ma-memo-' + idx);
+      const accVal = accEl ? accEl.value : null;
+      const memoVal = memoEl && memoEl.value.trim() ? memoEl.value.trim() : null;
+      if (action === 'approve' && (!accVal || accVal === '999')) {{
+        window.alert('승인할 계정과목(999 미분류 제외)을 먼저 선택해 주세요.');
+        return;
+      }}
+      const actionLabel = action === 'approve' ? '승인·학습' : (action === 'exclude_900' ? '900 경비제외' : '보류');
+      await runTrackedAction({{
+        title: '⏳ 가맹점 클러스터 ' + actionLabel + ' 반영 중...',
+        stepLabel: '동일 상호 미분류 전표 일괄 업데이트 및 규칙 학습 처리 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/workflows/merchants/review', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              cluster_keys: [clusterKey],
+              action: action,
+              account_code: action === 'approve' ? accVal : null,
+              counterparty_info: memoVal,
+              learn_rule: true
+            }})
+          }});
+          const payload = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(payload, res.status));
+          }}
+          return payload;
+        }},
+        doneTitle: '✅ 가맹점 클러스터 ' + actionLabel + ' 완료',
+        doneSubtitle: '선택한 가맹점 클러스터 검토 결과가 원장에 반영되었습니다.',
+        buildSummary: function(d) {{
+          return '처리 클러스터: <strong>' + Number(d.processed_clusters || 0) + '개</strong> · '
+            + '원장 반영 전표: <strong>' + Number(d.updated_tx_count || 0) + '건</strong>';
+        }},
+        onConfirm: function() {{
+          loadMerchantAgentQueue();
+        }}
+      }});
+    }}
+
+    async function reviewSelectedMerchantClusters(action) {{
+      const checked = Array.from(document.querySelectorAll('.ma-cluster-chk:checked'));
+      if (checked.length === 0) {{
+        window.alert('처리할 가맹점 클러스터를 먼저 체크박스로 선택해 주세요.');
+        return;
+      }}
+      const keys = checked.map((el) => String(el.value || '')).filter((v) => v.length > 0);
+      const actionLabel = action === 'approve'
+        ? '일괄 승인·학습'
+        : (action === 'exclude_900' ? '일괄 900 경비제외' : '일괄 보류');
+      await runTrackedAction({{
+        title: '⏳ 선택 가맹점 ' + keys.length + '개 ' + actionLabel + ' 진행 중...',
+        stepLabel: '선택 클러스터 소속 미분류 전표 일괄 반영 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/workflows/merchants/review', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              cluster_keys: keys,
+              action: action,
+              learn_rule: true
+            }})
+          }});
+          const payload = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(payload, res.status));
+          }}
+          return payload;
+        }},
+        doneTitle: '✅ 선택 가맹점 ' + actionLabel + ' 완료',
+        doneSubtitle: '총 ' + keys.length + '개 가맹점 클러스터가 처리되었습니다.',
+        buildSummary: function(d) {{
+          return '처리 클러스터: <strong>' + Number(d.processed_clusters || 0) + '개</strong> · '
+            + '원장 반영 전표: <strong>' + Number(d.updated_tx_count || 0) + '건</strong>';
+        }},
+        onConfirm: function() {{
+          loadMerchantAgentQueue();
+        }}
+      }});
     }}
 
     window.addEventListener('DOMContentLoaded', () => {{

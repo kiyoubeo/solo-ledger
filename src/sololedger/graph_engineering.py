@@ -47,6 +47,8 @@ REQUIRED_RUNTIME_AUTOWIRES: Tuple[Tuple[str, str], ...] = (
     ("POST /api/v1/webhooks/telegram", "sync_checkpoint_from_ledger"),
     ("POST /api/v1/receipts/upload", "sync_checkpoint_from_ledger"),
     ("POST /api/v1/exports/tax-pack", "run_pre_export_tax_audit"),
+    ("POST /api/v1/workflows/merchants/batch-classify", "run_batch_merchant_classification"),
+    ("POST /api/v1/workflows/merchants/review", "review_merchant_classification_clusters"),
 )
 
 TRACKED_GRAPH_SYMBOLS = {
@@ -54,6 +56,9 @@ TRACKED_GRAPH_SYMBOLS = {
     "resume_transaction_workflow",
     "sync_checkpoint_from_ledger",
     "run_pre_export_tax_audit",
+    "run_batch_merchant_classification",
+    "review_merchant_classification_clusters",
+    "list_merchant_classification_queue",
     "export_ledger_graph_to_bigquery",
     "provision_bigquery_dataset_and_graph",
     "get_bigquery_connection_status",

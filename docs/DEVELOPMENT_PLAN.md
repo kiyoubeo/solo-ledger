@@ -33,8 +33,9 @@ flowchart TD
     P9["Phase 9 (v1.4.0 — 완료)\nGoogle Cloud 서버리스 하이브리드(Cloud Run · GCS · Litestream)\n& Cloud Scheduler 트리거 · 로컬 NAS Pull 이중 백업"]
     P10["Phase 10 (v1.5.0 — 완료)\nBigQuery Property Graph 다년도 세무·공사원가 지식 그래프\n& GQL 리스크 감사 리포트"]
     P11["Phase 11 (v1.6.0 — 완료)\n세무사 ZIP·CSV 개별/이력 다운로드 · 클라우드 본프로그램(PC 디버깅 단방향 동기화)\n법인(디자인도하다)·개인(이스케이프디) 분리 페이지 · 전 기능 진행/완료 표시 · 선택지 전수 검증 룰"]
+    P12["Phase 12 (v1.8.0 — 완료)\n상호명 기반 세무회계 분류 에이전트 3단계 고도화\n(업태·종목 보존 · Search Grounding 추론 · 배치 분류 및 승인 큐)"]
 
-    P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7 --> P8 --> P9 --> P10 --> P11
+    P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7 --> P8 --> P9 --> P10 --> P11 --> P12
 ```
 
 | 단계 | 목표 버전 | 핵심 개발 범위 | 주요 산출물 (`src/sololedger/`) | 예상 공수 | 현재 상태 |
@@ -50,6 +51,7 @@ flowchart TD
 | **Phase 9** | `v1.4.0` | Google Cloud 서버리스 하이브리드 전환(`Cloud Run`·`Cloud Storage`·`Litestream`·`Cloud Scheduler`) 및 NAS Pull 백업 | `storage_backend.py`, `cloud_sync.py`, `deploy/cloudrun.yaml` | 10h | **완료 (`PASSED`)** |
 | **Phase 10** | `v1.5.0` | `BigQuery Property Graph` 다년도 세무·공사원가 지식 그래프 적재기 및 GQL 리스크 감사 리포트 | `bq_graph_exporter.py`, `sql/bigquery_property_graph.sql`, `scripts/setup_gcp_bigquery.ps1` | 8h | **완료 (`PASSED`)** |
 | **Phase 11** | `v1.6.0` | 세무사 ZIP·CSV 개별/이력 다운로드, 클라우드 본프로그램 & PC 디버깅 단방향 동기화, 법인('디자인도하다')·개인('이스케이프디') 분리 페이지, 전 기능 진행/완료 피드백, 체크리스트·선택지 전수 검증 룰 | `exporters.py`, `cloud_sync.py`, `config.py`, `dashboard.py`, `plan_verifier.py`, `docs/FEATURE_VERIFICATION_PLAN.md` | 10h | **완료 (`PASSED`)** |
+| **Phase 12** | `v1.8.0` | 상호명 기반 세무회계 분류 에이전트 3단계 고도화(`merchant_tax_profiles` 업태·종목 보존, 절삭·정규화 코어 상호 전파, Search Grounding 업종 추론·`900` 가드, 배치 분류 API 및 대시보드 승인 큐) | `merchant_agent.py`, `tax_engine.py`, `workflow_graph.py`, `api.py`, `dashboard.py`, `sql/schema.sql` | 8h | **완료 (`PASSED`)** |
 
 ---
 
@@ -260,6 +262,24 @@ flowchart TD
 
 ---
 
+### Phase 12: 상호명 기반 세무회계 분류 에이전트 3단계 고도화 (`v1.8.0` — 완료)
+- **목적**: 정적 정규식에 없는 법인명·약칭·절삭 상호에 대해 ① 홈택스 업태·종목 DB 영속 보존 및 정규화 코어 상호 전파, ② Google Search Grounding 연동 업종 추론 및 회사별 도메인 맥락·`900 경비제외` 안전 가드, ③ 미분류(`999`) 가맹점 클러스터 배치 분류 및 대시보드 원클릭 승인 큐를 완성합니다.
+- **세부 구현 과제**:
+  1. **무변형 가산 테이블 `merchant_tax_profiles` 및 정규화 클러스터 전파 (`sql/schema.sql`, `tax_engine.py`, `reconciler.py`, `dashboard.py`)**
+     - 코어 5대 테이블 변형 없이 `merchant_tax_profiles`에 홈택스 `biz_category`·`biz_item` 및 추천 프로필을 보존하고, 절삭 공단 주차장(`서울특별시영등포구시`)·항공사(`진에어` 등)·관공서·키오스크 서브-PG 가드와 전각/반각·법인격 변형 코어 상호 동시 전파를 지원합니다.
+  2. **Search-Grounded 상호 업종 추론 및 세무 안전 가드 (`merchant_agent.py`, `workflow_graph.py`, `config.py`)**
+     - Gemini `google_search` Grounding(및 비-Grounding/오프라인 휴리스틱 순차 폴백), 회사별 업종 맥락(`디자인도하다` vs `이스케이프디`), `900 경비제외` 후보 분리 및 `900`/`813`/불확실 PG 자동확정 차단(`HOUSEHOLD_EXPENSE_CONFIRMATION_900`, `UNKNOWN_MERCHANT_INDUSTRY_REVIEW`)을 구현합니다.
+  3. **가맹점 클러스터 배치 분류 API 및 대시보드 승인 큐 (`api.py`, `dashboard.py`, `graph_engineering.py`)**
+     - `GET /api/v1/workflows/merchants/queue`
+     - `POST /api/v1/workflows/merchants/batch-classify`
+     - `POST /api/v1/workflows/merchants/review`
+- **하네스 검증 테스트 (`tests/test_merchant_agent.py`)**:
+  - 업태·종목 영속 복원, 절삭 가드, 정규화 코어 전파 및 공유 PG 사업자번호 오염 방지 검증
+  - Search Grounding 요청·출처 파싱·`400`/`503` 폴백·회사별 도메인 맥락 및 `900` 자동확정 차단 검증
+  - 배치 분류 정책(`auto_high_confidence`/`queue_only`/`deterministic_only`), 큐 필터 6종, 검토 액션 3종(`approve`/`exclude_900`/`dismiss`) 전 선택지 `parametrize` 검증
+
+---
+
 ## 4. 디렉토리 및 모듈 확장 설계도
 
 ```text
@@ -305,7 +325,8 @@ SoloLedger/
 │   ├── audit_graph.py              # [Phase 8 완료] 세무 마감 사전 감사 병렬 그래프
 │   ├── storage_backend.py          # [Phase 9 완료] 로컬 / Cloud Storage 통합 스토리지 추상화
 │   ├── cloud_sync.py               # [Phase 9 완료] SQLite 스냅샷 복제 및 Cloud Scheduler 잡
-│   └── bq_graph_exporter.py        # [Phase 10 완료] BigQuery Property Graph 적재 및 GQL 분석기
+│   ├── bq_graph_exporter.py        # [Phase 10 완료] BigQuery Property Graph 적재 및 GQL 분석기
+│   └── merchant_agent.py           # [Phase 12 완료] Search-Grounded 상호 분류 에이전트 및 배치 승인 큐
 └── tests/
     ├── conftest.py                 # [Phase 1 완료] 격리된 테스트 DB 픽스처
     ├── test_schema.py              # [Phase 1 완료] 스키마 및 시드 검증
@@ -325,7 +346,8 @@ SoloLedger/
     ├── test_workflow_graph.py      # [Phase 8 완료] 상태 그래프 순환·체크포인트·사전 감사 테스트
     ├── test_cloud_storage.py       # [Phase 9 완료] 스토리지 추상화·클라우드 스케줄러 잡 테스트
     ├── test_bq_graph.py            # [Phase 10 완료] BigQuery 지식 그래프 직렬화·GQL 분석 테스트
-    └── test_phase11_verification.py # [Phase 11 완료] 세무팩 이력·클라우드 단방향·법인/개인·선택지 전수 테스트
+    ├── test_phase11_verification.py # [Phase 11 완료] 세무팩 이력·클라우드 단방향·법인/개인·선택지 전수 테스트
+    └── test_merchant_agent.py      # [Phase 12 완료] 상호명 AI 분류 에이전트·Search Grounding·승인큐 전수 테스트
 ```
 
 ---

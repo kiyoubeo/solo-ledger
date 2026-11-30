@@ -14,7 +14,7 @@ from sololedger.plan_verifier import (
 def test_parse_development_plan_structure():
     parsed = parse_development_plan()
     assert parsed["missing_sections"] == []
-    assert len(parsed["phases"]) == 11
+    assert len(parsed["phases"]) == 12
     assert parsed["phases"][0]["phase"] == "Phase 1"
     assert parsed["phases"][0]["is_completed"] is True
     assert parsed["phases"][5]["phase"] == "Phase 6"
@@ -29,6 +29,8 @@ def test_parse_development_plan_structure():
     assert parsed["phases"][9]["is_completed"] is True
     assert parsed["phases"][10]["phase"] == "Phase 11"
     assert parsed["phases"][10]["is_completed"] is True
+    assert parsed["phases"][11]["phase"] == "Phase 12"
+    assert parsed["phases"][11]["is_completed"] is True
 
 
 def test_verify_plan_traceability_passes_on_current_repo():
@@ -42,6 +44,7 @@ def test_verify_plan_traceability_passes_on_current_repo():
     assert "Phase 9" in report["completed_phases"]
     assert "Phase 10" in report["completed_phases"]
     assert "Phase 11" in report["completed_phases"]
+    assert "Phase 12" in report["completed_phases"]
     assert report["upcoming_phases"] == []
     assert report["next_phase"] is None
 
