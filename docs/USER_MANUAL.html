@@ -555,10 +555,11 @@ Body:
 <pre><code>git clone https://github.com/kiyoubeo/solo-ledger.git C:\SoloLedger ; cd C:\SoloLedger ; uv sync
 powershell -ExecutionPolicy Bypass -File scripts/server_service.ps1 configure-power
 powershell -ExecutionPolicy Bypass -File scripts/server_service.ps1 install</code></pre>
-        <h3>7.3 PC 버전 ↔ Google Cloud Run 원장·버전 동기화</h3>
+        <h3>7.3 클라우드 본프로그램 &amp; PC 디버깅 단방향 동기화 · 멀티 사업자 · 세무팩 이력 다운로드 (v1.6.0)</h3>
         <ul>
-          <li>대시보드 상단 <strong><code>☁️ PC·클라우드 동기화</code></strong> 버튼(또는 상태 배지)에서 PC와 Cloud Run의 프로그램 버전·전표 건수·인정경비 합계 일치 여부를 즉시 확인할 수 있습니다.</li>
-          <li>PC에서 전표를 업로드하거나 분류한 뒤 <strong><code>⬆️ PC 원장 → 클라우드 반영</code></strong>을 누르면 Cloud Run 컨테이너와 GCS 백업이 즉시 동일하게 맞춰지며, 반대로 클라우드 변경분을 PC로 가져올 때는 기존 PC 원장을 <code>archive/backups/</code>에 자동 백업한 뒤 안전하게 반영합니다.</li>
+          <li><strong>클라우드 본프로그램 &amp; PC 디버깅 단방향 동기화 (<code>Cloud → PC</code>)</strong>: 본프로그램은 Cloud Run + GCS에서 동작하며 클라우드는 PC 데이터를 동기화 받지 않도록 차단되어 있습니다. PC 버전(<code>SoloLedger.exe</code>)은 디버깅 전용 모드로 동작하며 <strong><code>☁️ 클라우드 · PC 디버깅 동기화</code></strong> 창에서 클라우드 데이터를 PC로 가져오는(<code>Cloud → PC</code>) 기능만 제공됩니다.</li>
+          <li><strong>법인회사(디자인도하다) &amp; 개인회사(이스케이프디) 분리 페이지</strong>: 상단 전환 탭 또는 전용 URL(<code>/dashboard/corporate</code> 법인회사 <strong>디자인도하다</strong>, <code>/dashboard/personal</code> 개인회사 <strong>이스케이프디</strong>)을 통해 각 사업자의 원장·증빙·카드 정책을 완전히 분리하여 관리합니다.</li>
+          <li><strong>세무사 제출용 ZIP · CSV 개별 다운로드 및 생성 이력 재다운로드</strong>: <strong><code>📦 세무사 제출용 ZIP+CSV 생성 · 다운로드</code></strong> 창에서 패키지 생성 시 <strong>세무증빙 ZIP</strong>과 <strong>기장원장 CSV</strong>(및 경비제외 CSV)를 각각 따로 다운로드할 수 있으며, 그동안 생성한 이전 회차 목록에서도 언제든 각각 다시 다운로드할 수 있습니다.</li>
         </ul>
       </section>
     </main>

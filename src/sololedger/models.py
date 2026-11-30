@@ -343,7 +343,7 @@ class CloudSyncApplySnapshotRequest(BaseModel):
 
 
 class CloudSyncActionRequest(BaseModel):
-    """Request payload for pushing local ledger to Cloud Run or pulling from Cloud Run."""
+    """Request payload for pulling Cloud Run ledger data into local PC debug environment."""
 
     cloud_url: Optional[str] = Field(
         default=None,
@@ -352,6 +352,10 @@ class CloudSyncActionRequest(BaseModel):
     sync_configs: bool = Field(
         default=True,
         description="Include corp_card_policy.json and email_watcher_config.json",
+    )
+    company_scope: str = Field(
+        default="current",
+        description="Target company scope: current, corporate (디자인도하다), personal (이스케이프디), or all",
     )
 
 

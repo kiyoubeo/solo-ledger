@@ -27,8 +27,9 @@
 - **Android 모바일 앱 (`dist/SoloLedger-mobile.apk`)**:
   - `android/` 하위 소스·리소스·Gradle 설정을 수정한 경우 `.\android\gradlew.bat -p android assembleDebug` 빌드 후 생성된 APK를 `dist/SoloLedger-mobile.apk`로 복사하여 `/download/apk` 배포 엔드포인트와 동기화합니다.
 - **컨테이너 및 Cloud Run 매니페스트 (`Dockerfile`, `docker-compose.yml`, `deploy/cloudrun.yaml`, `scripts/deploy_cloudrun.ps1`)**:
+  - **본프로그램은 Cloud Run 클라우드 환경에서 운영**하며, PC 데스크톱 앱(`dist/SoloLedger.exe`)은 로컬 디버깅 및 클라우드 데이터 단방향 가져오기(`Cloud → PC`) 전용으로 동작합니다. 클라우드 서버에서는 PC 데이터를 동기화(덮어쓰기) 받지 않도록 원천 차단(`403 Forbidden`)합니다.
   - 의존성(`pyproject.toml`), 필수 정적 파일, 환경변수, 포트(`8000`), 스케줄러/헬스체크 경로 변경 시 배포 매니페스트 및 Cloud Run 배포 스크립트를 함께 갱신합니다.
-  - `.env`에 `SOLOLEDGER_CLOUD_URL`이 연결되어 운영 중인 경우 런타임 버전업 시 `powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1`을 실행해 PC 버전과 Cloud Run 서비스 버전(`GET /health`)을 동일하게 유지합니다.
+  - `.env`에 `SOLOLEDGER_CLOUD_URL`이 연결되어 운영 중인 경우 런타임 버전업 시 `powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1`을 실행해(로컬 DB 시드 덮어쓰기 없이 컨테이너 코드만 배포) PC 디버깅 버전과 Cloud Run 본프로그램 버전(`GET /health`)을 동일하게 유지합니다.
 
 ## 3. 실행 중 배포 프로세스 및 백그라운드 서버 동기화
 

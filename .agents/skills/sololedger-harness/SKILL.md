@@ -28,7 +28,7 @@ Use `scripts/harness.ps1` to verify changes, record development logs, and commit
    powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 verify
    ```
    - Checks:
-     1. `plan_review` (Plan-to-Code traceability: deliverables, test suites, FastAPI endpoints, version alignment)
+     1. `plan_review` (Plan-to-Code traceability + `docs/FEATURE_VERIFICATION_PLAN.md` checklist completion, AST test function verification, `@pytest.mark.parametrize` option-matrix check, and non-regression suite check)
      2. `compileall` (Python syntax & bytecode check)
      3. `ruff check src tests` (Static lint analysis)
      4. `schema_integrity` (SQLite DDL & seed rules verification)

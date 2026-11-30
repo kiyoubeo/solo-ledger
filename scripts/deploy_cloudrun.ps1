@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     One-click Google Cloud Run + Cloud Storage + Secret Manager + Cloud Scheduler Deployer for SoloLedger
 .DESCRIPTION
@@ -269,56 +269,11 @@ foreach ($spec in $OptionalSecretSpecs) {
     }
 }
 
-# 4. Seed initial local SQLite snapshot, configs, receipts, and mobile APK to GCS
+# 4. Protect Cloud Main Production Ledger (Block PC -> Cloud Data Overwrite)
 if ($SeedFromLocal) {
-    Write-Host "[5/8] Uploading initial local ledger snapshot, configs & receipts to GCS..." -ForegroundColor Cyan
-    $PythonExe = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-    $LocalDb = Join-Path $RepoRoot "sololedger_prod.db"
-    if (Test-Path $LocalDb) {
-        $TmpSnap = Join-Path ([System.IO.Path]::GetTempPath()) "sololedger_seed_latest.db"
-        try {
-            $snapPy = @"
-import sqlite3
-src = sqlite3.connect(r'$LocalDb')
-dst = sqlite3.connect(r'$TmpSnap')
-src.backup(dst)
-dst.close()
-src.close()
-"@
-            & $PythonExe -c $snapPy
-            if ($LASTEXITCODE -ne 0) { throw "Failed to create consistent SQLite backup." }
-            $DateTag = (Get-Date).ToString("yyyyMMdd")
-            Invoke-Gcloud -Exe $GcloudExe -ArgsList @("storage", "cp", $TmpSnap, "gs://$BucketName/$Prefix/backups/sololedger_prod_latest.db", "--project=$ProjectId", "--quiet") -Quiet | Out-Null
-            Invoke-Gcloud -Exe $GcloudExe -ArgsList @("storage", "cp", $TmpSnap, "gs://$BucketName/$Prefix/backups/sololedger_prod_${DateTag}.db", "--project=$ProjectId", "--quiet") -Quiet | Out-Null
-            Write-Host "      -> Uploaded SQLite snapshot (sololedger_prod_latest.db)" -ForegroundColor Green
-        } finally {
-            if (Test-Path $TmpSnap) { Remove-Item $TmpSnap -Force -ErrorAction SilentlyContinue }
-        }
-    }
-
-    foreach ($cfgName in @("corp_card_policy.json", "email_watcher_config.json")) {
-        $cfgPath = Join-Path $RepoRoot "archive\$cfgName"
-        if (Test-Path $cfgPath) {
-            Invoke-Gcloud -Exe $GcloudExe -ArgsList @("storage", "cp", $cfgPath, "gs://$BucketName/$Prefix/configs/$cfgName", "--project=$ProjectId", "--quiet") -Quiet | Out-Null
-            Write-Host "      -> Uploaded runtime config ($cfgName)" -ForegroundColor Green
-        }
-    }
-
-    foreach ($subDir in @("normalized", "original", "exports")) {
-        $localSub = Join-Path $RepoRoot "archive\$subDir"
-        if (Test-Path $localSub) {
-            Invoke-Gcloud -Exe $GcloudExe -ArgsList @("storage", "rsync", $localSub, "gs://$BucketName/$Prefix/$subDir", "--recursive", "--project=$ProjectId", "--quiet") -Quiet | Out-Null
-            Write-Host "      -> Synced archive/$subDir to gs://$BucketName/$Prefix/$subDir" -ForegroundColor Green
-        }
-    }
-
-    $LocalApk = Join-Path $RepoRoot "dist\SoloLedger-mobile.apk"
-    if (Test-Path $LocalApk) {
-        Invoke-Gcloud -Exe $GcloudExe -ArgsList @("storage", "cp", $LocalApk, "gs://$BucketName/$Prefix/mobile/SoloLedger-mobile.apk", "--project=$ProjectId", "--quiet") -Quiet | Out-Null
-        Write-Host "      -> Uploaded Android APK (SoloLedger-mobile.apk)" -ForegroundColor Green
-    }
+    throw "[BLOCKED BY POLICY] Cloud Run is the Main Production System (본프로그램). Overwriting Cloud data from PC (-SeedFromLocal) is prohibited. Only one-way Cloud -> PC pull sync is allowed."
 } else {
-    Write-Host "[5/8] Skipping local seed upload (-SeedFromLocal not specified)." -ForegroundColor DarkGray
+    Write-Host "[5/8] Cloud Main Ledger Protection Active (PC -> Cloud data overwrite blocked)." -ForegroundColor Green
 }
 
 # 5. Ensure Artifact Registry & build image via Cloud Build
@@ -491,15 +446,10 @@ if (-not $SkipScheduler) {
     Write-Host "[8/8] Skipping Cloud Scheduler setup." -ForegroundColor DarkGray
 }
 
-# Live HTTPS Verification & Post-Deploy Atomic Snapshot Sync
-if ($SeedFromLocal) {
-    Write-Host "`n[Sync] Pushing consistent local SQLite snapshot to live Cloud Run revision..." -ForegroundColor Cyan
-    $PythonExeSync = Join-Path $RepoRoot ".venv\Scripts\python.exe"
-    $syncPy = "from sololedger.cloud_sync import push_local_snapshot_to_cloud; r = push_local_snapshot_to_cloud(cloud_url=r'$ServiceUrl', api_key=r'$apiKey'); print(r['cloud_response']['fingerprint']['tx_count'])"
-    $syncedTxCnt = (& $PythonExeSync -c $syncPy).Trim()
-    if ($LASTEXITCODE -eq 0) {
-        Write-Host "      -> Live container + GCS snapshot synchronized ($syncedTxCnt transactions)" -ForegroundColor Green
-    }
+# Live HTTPS Verification (Cloud Main Ledger Preserved)
+$LocalApk = Join-Path $RepoRoot "dist\SoloLedger-mobile.apk"
+if (Test-Path $LocalApk) {
+    Invoke-Gcloud -Exe $GcloudExe -ArgsList @("storage", "cp", $LocalApk, "gs://$BucketName/$Prefix/mobile/SoloLedger-mobile.apk", "--project=$ProjectId", "--quiet") -Quiet -AllowFailure | Out-Null
 }
 
 Write-Host "`n[Verify] Probing live Cloud Run service..." -ForegroundColor Yellow

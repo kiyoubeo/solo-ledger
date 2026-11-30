@@ -14,7 +14,13 @@ from urllib.parse import urlparse
 import httpx
 
 from sololedger import __version__
-from sololedger.config import settings
+from sololedger.config import (
+    COMPANY_IDS,
+    company_scope,
+    get_company_profile,
+    normalize_company_id,
+    settings,
+)
 from sololedger.db import get_connection, init_db
 from sololedger.email_watcher import load_email_watcher_config, sync_imap_order_emails
 from sololedger.storage_backend import StorageBackend, get_storage_backend
@@ -66,61 +72,70 @@ def read_local_runtime_configs_dict(archive_dir: Optional[Path] = None) -> Dict[
 def get_local_ledger_fingerprint(
     db_path: Optional[str] = None,
     archive_dir: Optional[Path] = None,
+    company_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compute version, transaction counts, totals, timestamps, and SHA-256 of active ledger."""
-    target_db = Path(db_path or settings.db_path)
-    snapshot_bytes = export_consistent_sqlite_bytes(str(target_db))
-    sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
+    active_cid = normalize_company_id(company_id) if company_id is not None else settings.active_company_id
+    with company_scope(active_cid):
+        profile = get_company_profile(active_cid)
+        target_db = Path(db_path or settings.db_path)
+        snapshot_bytes = export_consistent_sqlite_bytes(str(target_db))
+        sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
 
-    conn = get_connection(str(target_db))
-    try:
-        cur = conn.cursor()
-        cur.execute(
-            """
-            SELECT
-                COUNT(*) AS tx_count,
-                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED' THEN 1 ELSE 0 END), 0)
-                    AS non_canceled_tx_count,
-                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
-                    AND COALESCE(account_code, '') != '900' THEN 1 ELSE 0 END), 0)
-                    AS active_tx_count,
-                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
-                    AND COALESCE(account_code, '') = '900' THEN 1 ELSE 0 END), 0)
-                    AS excluded_tx_count,
-                COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
-                    AND COALESCE(account_code, '') != '900' THEN total_amount ELSE 0 END), 0)
-                    AS active_total_amount,
-                MIN(transacted_at) AS min_transacted_at,
-                MAX(transacted_at) AS max_transacted_at,
-                MAX(updated_at) AS max_updated_at
-            FROM card_transactions
-            """
-        )
-        row = dict(cur.fetchone())
-        cur.execute("SELECT COUNT(*) FROM tax_classification_rules WHERE is_active = 1")
-        active_rules = int(cur.fetchone()[0])
-    finally:
-        conn.close()
+        conn = get_connection(str(target_db))
+        try:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT
+                    COUNT(*) AS tx_count,
+                    COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED' THEN 1 ELSE 0 END), 0)
+                        AS non_canceled_tx_count,
+                    COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                        AND COALESCE(account_code, '') != '900' THEN 1 ELSE 0 END), 0)
+                        AS active_tx_count,
+                    COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                        AND COALESCE(account_code, '') = '900' THEN 1 ELSE 0 END), 0)
+                        AS excluded_tx_count,
+                    COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                        AND COALESCE(account_code, '') != '900' THEN total_amount ELSE 0 END), 0)
+                        AS active_total_amount,
+                    MIN(transacted_at) AS min_transacted_at,
+                    MAX(transacted_at) AS max_transacted_at,
+                    MAX(updated_at) AS max_updated_at
+                FROM card_transactions
+                """
+            )
+            row = dict(cur.fetchone())
+            cur.execute("SELECT COUNT(*) FROM tax_classification_rules WHERE is_active = 1")
+            active_rules = int(cur.fetchone()[0])
+        finally:
+            conn.close()
 
-    base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
-    return {
-        "version": __version__,
-        "cloud_mode": settings.cloud_mode,
-        "storage_backend": settings.storage_backend_type,
-        "db_path": str(target_db),
-        "tx_count": int(row["tx_count"] or 0),
-        "non_canceled_tx_count": int(row["non_canceled_tx_count"] or 0),
-        "active_tx_count": int(row["active_tx_count"] or 0),
-        "excluded_tx_count": int(row["excluded_tx_count"] or 0),
-        "active_total_amount": int(row["active_total_amount"] or 0),
-        "active_tax_rules": active_rules,
-        "min_transacted_at": row["min_transacted_at"],
-        "max_transacted_at": row["max_transacted_at"],
-        "max_updated_at": row["max_updated_at"],
-        "size_bytes": len(snapshot_bytes),
-        "sha256": sha256_hex,
-        "present_configs": sorted(read_local_runtime_configs_dict(base_dir).keys()),
-    }
+        base_dir = Path(archive_dir) if archive_dir is not None else settings.archive_dir
+        return {
+            "version": __version__,
+            "company_id": active_cid,
+            "company_name": profile["company_name"],
+            "entity_label": profile["entity_label"],
+            "cloud_mode": settings.cloud_mode,
+            "runtime_role": settings.runtime_role,
+            "pc_to_cloud_allowed": settings.allow_pc_to_cloud_push,
+            "storage_backend": settings.storage_backend_type,
+            "db_path": str(target_db),
+            "tx_count": int(row["tx_count"] or 0),
+            "non_canceled_tx_count": int(row["non_canceled_tx_count"] or 0),
+            "active_tx_count": int(row["active_tx_count"] or 0),
+            "excluded_tx_count": int(row["excluded_tx_count"] or 0),
+            "active_total_amount": int(row["active_total_amount"] or 0),
+            "active_tax_rules": active_rules,
+            "min_transacted_at": row["min_transacted_at"],
+            "max_transacted_at": row["max_transacted_at"],
+            "max_updated_at": row["max_updated_at"],
+            "size_bytes": len(snapshot_bytes),
+            "sha256": sha256_hex,
+            "present_configs": sorted(read_local_runtime_configs_dict(base_dir).keys()),
+        }
 
 
 def sync_runtime_configs_to_storage(
@@ -514,13 +529,31 @@ def get_cloud_sync_status(
     api_key: Optional[str] = None,
     db_path: Optional[str] = None,
     archive_dir: Optional[Path] = None,
+    company_id: Optional[str] = None,
     transport: Optional[httpx.BaseTransport] = None,
 ) -> Dict[str, Any]:
-    """Compare local PC ledger & app version against live Cloud Run instance."""
-    local_fp = get_local_ledger_fingerprint(db_path=db_path, archive_dir=archive_dir)
+    """Compare local PC debug ledger & app version against live Cloud Run main instance."""
+    active_cid = normalize_company_id(company_id) if company_id is not None else settings.active_company_id
+    profile = get_company_profile(active_cid)
+    local_fp = get_local_ledger_fingerprint(
+        db_path=db_path,
+        archive_dir=archive_dir,
+        company_id=active_cid,
+    )
+    policy_meta = {
+        "company_id": active_cid,
+        "company_name": profile["company_name"],
+        "entity_label": profile["entity_label"],
+        "runtime_role": settings.runtime_role,
+        "sync_policy": "ONE_WAY_CLOUD_TO_PC",
+        "pc_to_cloud_allowed": False,
+        "allow_pc_to_cloud_push": False,
+        "cloud_to_pc_allowed": not settings.cloud_mode,
+    }
     if settings.cloud_mode and not cloud_url:
         return {
             "mode": "cloud_instance",
+            **policy_meta,
             "configured": True,
             "reachable": True,
             "in_sync": True,
@@ -538,6 +571,7 @@ def get_cloud_sync_status(
     if not target_url:
         return {
             "mode": "pc_local",
+            **policy_meta,
             "configured": False,
             "reachable": False,
             "in_sync": False,
@@ -553,13 +587,19 @@ def get_cloud_sync_status(
 
     validated_url = validate_cloud_base_url(target_url)
     auth_key = api_key if api_key is not None else settings.api_key
-    headers = {"X-API-Key": auth_key} if auth_key else {}
+    headers: Dict[str, str] = {"X-SoloLedger-Company": active_cid}
+    if auth_key:
+        headers["X-API-Key"] = auth_key
 
     remote_fp: Optional[Dict[str, Any]] = None
     legacy_fallback = False
     try:
         with httpx.Client(timeout=15.0, transport=transport) as client:
-            resp = client.get(f"{validated_url}/api/v1/cloud/sync/fingerprint", headers=headers)
+            resp = client.get(
+                f"{validated_url}/api/v1/cloud/sync/fingerprint",
+                params={"company": active_cid},
+                headers=headers,
+            )
             if resp.status_code == 200:
                 remote_fp = resp.json()
             elif resp.status_code == 404:
@@ -567,14 +607,21 @@ def get_cloud_sync_status(
                 h_resp = client.get(f"{validated_url}/health", headers=headers)
                 h_resp.raise_for_status()
                 h_data = h_resp.json()
-                s_resp = client.get(f"{validated_url}/api/v1/dashboard/summary", headers=headers)
+                s_resp = client.get(
+                    f"{validated_url}/api/v1/dashboard/summary",
+                    params={"company": active_cid},
+                    headers=headers,
+                )
                 s_resp.raise_for_status()
                 s_data = s_resp.json()
                 periods = s_data.get("monthly_periods") or []
                 non_canceled_cnt = sum(int(p.get("tx_count") or 0) for p in periods)
                 remote_fp = {
                     "version": str(h_data.get("version") or "unknown"),
+                    "company_id": active_cid,
+                    "company_name": profile["company_name"],
                     "cloud_mode": True,
+                    "runtime_role": "cloud_main",
                     "storage_backend": "gcs",
                     "tx_count": non_canceled_cnt,
                     "non_canceled_tx_count": non_canceled_cnt,
@@ -592,6 +639,7 @@ def get_cloud_sync_status(
     except Exception as exc:
         return {
             "mode": "pc_local",
+            **policy_meta,
             "configured": True,
             "reachable": False,
             "in_sync": False,
@@ -625,16 +673,18 @@ def get_cloud_sync_status(
     diff_reasons: List[str] = []
     if not version_match:
         diff_reasons.append(
-            f"프로그램 버전 불일치 (PC v{local_fp['version']} vs 클라우드 v{remote_fp.get('version')})"
+            f"프로그램 버전 불일치 (PC 디버깅 v{local_fp['version']} vs "
+            f"클라우드 본프로그램 v{remote_fp.get('version')})"
         )
     if not tx_count_match:
         c_cnt = remote_fp.get("tx_count")
         diff_reasons.append(
-            f"원장 전표 건수 차이 (PC {local_fp['tx_count']:,}건 vs 클라우드 {int(c_cnt or 0):,}건)"
+            f"[{profile['company_name']}] 원장 전표 건수 차이 "
+            f"(PC {local_fp['tx_count']:,}건 vs 클라우드 {int(c_cnt or 0):,}건)"
         )
     elif not legacy_fallback and not amount_match:
         diff_reasons.append(
-            f"경비 합계 차이 (PC {local_fp['active_total_amount']:,}원 vs "
+            f"[{profile['company_name']}] 경비 합계 차이 (PC {local_fp['active_total_amount']:,}원 vs "
             f"클라우드 {int(remote_fp.get('active_total_amount') or 0):,}원)"
         )
     elif (
@@ -642,7 +692,7 @@ def get_cloud_sync_status(
         and not sha256_match
         and local_fp.get("max_updated_at") != remote_fp.get("max_updated_at")
     ):
-        diff_reasons.append("전표 분류·적요 수정 시각 차이 감지")
+        diff_reasons.append(f"[{profile['company_name']}] 전표 분류·적요 수정 시각 차이 감지")
 
     in_sync = bool(
         version_match
@@ -656,6 +706,7 @@ def get_cloud_sync_status(
     )
     return {
         "mode": "pc_local",
+        **policy_meta,
         "configured": True,
         "reachable": True,
         "in_sync": in_sync,
@@ -679,63 +730,33 @@ def push_local_snapshot_to_cloud(
     archive_dir: Optional[Path] = None,
     transport: Optional[httpx.BaseTransport] = None,
 ) -> Dict[str, Any]:
-    """Push consistent local PC SQLite snapshot + runtime configs to live Cloud Run service."""
-    validated_url = validate_cloud_base_url(cloud_url)
-    auth_key = api_key if api_key is not None else settings.api_key
-    headers = {"X-API-Key": auth_key} if auth_key else {}
-
-    snapshot_bytes = export_consistent_sqlite_bytes(db_path=db_path)
-    sha256_hex = hashlib.sha256(snapshot_bytes).hexdigest()
-    configs_payload = read_local_runtime_configs_dict(archive_dir=archive_dir) if sync_configs else {}
-
-    payload = {
-        "sqlite_base64": base64.b64encode(snapshot_bytes).decode("ascii"),
-        "sha256": sha256_hex,
-        "configs": configs_payload,
-        "persist_to_storage": True,
-        "create_safety_backup": True,
-    }
-
-    with httpx.Client(timeout=45.0, transport=transport) as client:
-        resp = client.post(
-            f"{validated_url}/api/v1/cloud/sync/apply-snapshot",
-            json=payload,
-            headers=headers,
-        )
-        if resp.status_code == 404:
-            raise RuntimeError(
-                "클라우드 서버가 구버전(v1.5.0 이하)이어서 실시간 동기화 API가 없습니다. "
-                "먼저 scripts/deploy_cloudrun.ps1로 클라우드 버전을 최신화해 주세요."
-            )
-        resp.raise_for_status()
-        remote_res = resp.json()
-
-    return {
-        "status": "pushed_to_cloud",
-        "cloud_url": validated_url,
-        "bytes_sent": len(snapshot_bytes),
-        "sha256": sha256_hex,
-        "synced_configs": sorted(configs_payload.keys()),
-        "cloud_response": remote_res,
-    }
+    """Blocked by policy: Cloud is the main production hub and never accepts PC data sync."""
+    raise PermissionError(
+        "클라우드 본프로그램 보호 정책에 의해 PC 데이터를 클라우드로 동기화(덮어쓰기)할 수 없습니다. "
+        "PC 디버깅 버전에서는 클라우드 데이터를 가져오는(Cloud → PC) 단방향 동기화만 허용됩니다."
+    )
 
 
-def pull_cloud_snapshot_to_local(
-    cloud_url: Optional[str] = None,
-    api_key: Optional[str] = None,
+def _pull_single_company_from_cloud(
+    validated_url: str,
+    auth_key: str,
+    company_id: str,
     sync_configs: bool = True,
     db_path: Optional[str] = None,
     archive_dir: Optional[Path] = None,
     transport: Optional[httpx.BaseTransport] = None,
 ) -> Dict[str, Any]:
-    """Pull consistent SQLite snapshot from live Cloud Run service and apply locally after backup."""
-    validated_url = validate_cloud_base_url(cloud_url)
-    auth_key = api_key if api_key is not None else settings.api_key
-    headers = {"X-API-Key": auth_key} if auth_key else {}
+    """Pull a single company's SQLite snapshot from Cloud Run and apply locally after safety backup."""
+    cid = normalize_company_id(company_id)
+    profile = get_company_profile(cid)
+    headers: Dict[str, str] = {"X-SoloLedger-Company": cid}
+    if auth_key:
+        headers["X-API-Key"] = auth_key
 
     with httpx.Client(timeout=45.0, transport=transport) as client:
         resp = client.get(
             f"{validated_url}/api/v1/cloud/sync/export-snapshot",
+            params={"company": cid, "include_configs": str(bool(sync_configs)).lower()},
             headers=headers,
         )
         if resp.status_code == 404:
@@ -751,19 +772,106 @@ def pull_cloud_snapshot_to_local(
     expected_sha = data.get("sha256")
     remote_configs = (data.get("configs") or {}) if sync_configs else None
 
-    applied = apply_sqlite_snapshot_bytes(
-        snapshot_bytes=snapshot_bytes,
-        expected_sha256=expected_sha,
-        configs=remote_configs,
-        db_path=db_path,
-        archive_dir=archive_dir,
-        persist_to_storage=False,
-        create_safety_backup=True,
-    )
+    with company_scope(cid):
+        applied = apply_sqlite_snapshot_bytes(
+            snapshot_bytes=snapshot_bytes,
+            expected_sha256=expected_sha,
+            configs=remote_configs,
+            db_path=db_path,
+            archive_dir=archive_dir,
+            persist_to_storage=False,
+            create_safety_backup=True,
+        )
     return {
-        "status": "pulled_from_cloud",
-        "cloud_url": validated_url,
+        "company_id": cid,
+        "company_name": profile["company_name"],
         "cloud_version": data.get("version"),
         "bytes_received": len(snapshot_bytes),
         "local_result": applied,
     }
+
+
+def pull_cloud_snapshot_to_local(
+    cloud_url: Optional[str] = None,
+    api_key: Optional[str] = None,
+    sync_configs: bool = True,
+    company_scope_mode: str = "current",
+    db_path: Optional[str] = None,
+    archive_dir: Optional[Path] = None,
+    transport: Optional[httpx.BaseTransport] = None,
+) -> Dict[str, Any]:
+    """Pull consistent SQLite snapshot(s) from live Cloud Run service into local PC debug storage."""
+    if settings.cloud_mode and db_path is None:
+        raise PermissionError(
+            "클라우드 본프로그램에서는 원장 덮어쓰기 동기화(Pull)를 실행할 수 없습니다. "
+            "PC 디버깅 버전에서만 클라우드 데이터를 가져올 수 있습니다."
+        )
+
+    scope_clean = (company_scope_mode or "current").strip().lower()
+    if scope_clean not in ("current", "all", "corporate", "personal", "디자인도하다", "이스케이프디"):
+        raise ValueError(
+            f"지원하지 않는 동기화 범위입니다: '{company_scope_mode}' "
+            "(허용값: current, all, corporate, personal)"
+        )
+
+    validated_url = validate_cloud_base_url(cloud_url)
+    auth_key = api_key if api_key is not None else settings.api_key
+    active_cid = settings.active_company_id
+
+    if scope_clean == "all":
+        target_cids = list(COMPANY_IDS)
+    elif scope_clean == "current":
+        target_cids = [active_cid]
+    else:
+        target_cids = [normalize_company_id(scope_clean)]
+
+    per_company_results: List[Dict[str, Any]] = []
+    total_bytes = 0
+    for cid in target_cids:
+        item_res = _pull_single_company_from_cloud(
+            validated_url=validated_url,
+            auth_key=auth_key,
+            company_id=cid,
+            sync_configs=sync_configs,
+            db_path=db_path if len(target_cids) == 1 else None,
+            archive_dir=archive_dir if len(target_cids) == 1 else None,
+            transport=transport,
+        )
+        total_bytes += int(item_res["bytes_received"])
+        per_company_results.append(item_res)
+
+    primary = next(
+        (r for r in per_company_results if r["company_id"] == active_cid),
+        per_company_results[0],
+    )
+    return {
+        "status": "pulled_from_cloud",
+        "sync_policy": "ONE_WAY_CLOUD_TO_PC",
+        "company_scope": "all" if scope_clean == "all" else primary["company_id"],
+        "cloud_url": validated_url,
+        "cloud_version": primary.get("cloud_version"),
+        "bytes_received": total_bytes,
+        "local_result": primary["local_result"],
+        "synced_companies": per_company_results,
+    }
+
+
+def restore_all_companies_from_storage() -> Dict[str, Any]:
+    """Restore both corporate ('디자인도하다') and personal ('이스케이프디') snapshots on Cloud cold start."""
+    outcomes: Dict[str, Any] = {}
+    for cid in COMPANY_IDS:
+        with company_scope(cid):
+            try:
+                outcomes[cid] = restore_sqlite_snapshot_from_storage()
+            except Exception as exc:
+                outcomes[cid] = {"status": "error", "error": str(exc)}
+    return outcomes
+
+
+def backup_all_companies_to_storage(include_dated: bool = True) -> Dict[str, Any]:
+    """Back up both corporate ('디자인도하다') and personal ('이스케이프디') snapshots to StorageBackend."""
+    outcomes: Dict[str, Any] = {}
+    for cid in COMPANY_IDS:
+        with company_scope(cid):
+            outcomes[cid] = backup_sqlite_snapshot_to_storage(include_dated=include_dated)
+    return outcomes

@@ -535,14 +535,20 @@ def test_pc_cloud_bidirectional_sync_and_legacy_fallback(tmp_path, monkeypatch):
     monkeypatch.setattr("sololedger.api.get_storage_backend", lambda: gcs_store)
 
     with TestClient(app) as cloud_client:
-        # Auth & corruption guards on cloud sync endpoints
+        # Auth & one-way policy guards on cloud sync endpoints (PC -> Cloud push MUST be blocked with 403)
         assert cloud_client.get("/api/v1/cloud/sync/fingerprint").status_code == 401
-        bad_apply = cloud_client.post(
+        blocked_apply = cloud_client.post(
             "/api/v1/cloud/sync/apply-snapshot",
             json={"sqlite_base64": "bm90LWEtc3FsaXRlLWRiLWF0LWFsbA=="},
             headers={"X-API-Key": "sync-key"},
         )
-        assert bad_apply.status_code == 400
+        assert blocked_apply.status_code == 403
+        blocked_push_ep = cloud_client.post(
+            "/api/v1/cloud/sync/push",
+            json={"sync_configs": True},
+            headers={"X-API-Key": "sync-key"},
+        )
+        assert blocked_push_ep.status_code == 403
 
         dash_res = cloud_client.get("/dashboard", headers={"X-API-Key": "sync-key"})
         assert dash_res.status_code == 200
@@ -564,7 +570,7 @@ def test_pc_cloud_bidirectional_sync_and_legacy_fallback(tmp_path, monkeypatch):
 
         bridge_transport = httpx.MockTransport(_bridge_handler)
 
-        # Before push: version matches, tx_count differs (2 vs 0)
+        # Before sync: version matches, tx_count differs (PC 2 vs Cloud 0)
         monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "false")
         pre_status = get_cloud_sync_status(
             cloud_url="https://live-cloud.run.app",
@@ -576,34 +582,24 @@ def test_pc_cloud_bidirectional_sync_and_legacy_fallback(tmp_path, monkeypatch):
         assert pre_status["version_match"] is True
         assert pre_status["tx_count_match"] is False
         assert pre_status["in_sync"] is False
+        assert pre_status["allow_pc_to_cloud_push"] is False
 
-        # Push PC -> Cloud (Cloud Run active /tmp DB + GCS snapshot updated simultaneously)
-        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "true")
-        push_res = push_local_snapshot_to_cloud(
-            cloud_url="https://live-cloud.run.app",
-            api_key="sync-key",
-            db_path=str(pc_db),
-            archive_dir=pc_archive,
-            transport=bridge_transport,
+        # Direct push_local_snapshot_to_cloud call is also blocked by one-way policy
+        with pytest.raises(PermissionError):
+            push_local_snapshot_to_cloud(
+                cloud_url="https://live-cloud.run.app",
+                api_key="sync-key",
+                db_path=str(pc_db),
+                archive_dir=pc_archive,
+                transport=bridge_transport,
+            )
+
+        # Add 3 authoritative transactions + config on Cloud, then Pull Cloud -> PC (verifying safety backup)
+        (cloud_archive / "corp_card_policy.json").parent.mkdir(parents=True, exist_ok=True)
+        (cloud_archive / "corp_card_policy.json").write_text(
+            '{"corp_only_mode": true, "registered_corp_cards": [{"card_last4": "3081"}]}',
+            encoding="utf-8",
         )
-        assert push_res["status"] == "pushed_to_cloud"
-        assert push_res["cloud_response"]["fingerprint"]["tx_count"] == 2
-        assert f"sololedger/{LATEST_DB_OBJECT_KEY}" in gcs_objects
-        assert "sololedger/configs/corp_card_policy.json" in gcs_objects
-
-        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "false")
-        post_status = get_cloud_sync_status(
-            cloud_url="https://live-cloud.run.app",
-            api_key="sync-key",
-            db_path=str(pc_db),
-            archive_dir=pc_archive,
-            transport=bridge_transport,
-        )
-        assert post_status["in_sync"] is True
-        assert post_status["tx_count_match"] is True
-        assert post_status["amount_match"] is True
-
-        # Add a new transaction on Cloud, then Pull Cloud -> PC (verifying safety backup)
         cconn = get_connection(str(cloud_db))
         cconn.execute(
             """
@@ -611,7 +607,16 @@ def test_pc_cloud_bidirectional_sync_and_legacy_fallback(tmp_path, monkeypatch):
                 card_last4, transacted_at, raw_merchant_name,
                 total_amount, supply_value, vat_amount,
                 account_code, account_name, vat_deduction_type
-            ) VALUES (
+            ) VALUES
+            (
+                '3081', '2026-11-28 09:00:00', '카카오모빌리티 택시',
+                14300, 13000, 1300, '812', '여비교통비', 'NON_DEDUCTIBLE'
+            ),
+            (
+                '3081', '2026-11-29 11:00:00', '스타벅스 강남점',
+                6600, 6000, 600, '811', '복리후생비', 'DEDUCTIBLE'
+            ),
+            (
                 '3081', '2026-11-29 14:30:00', '쿠팡 로켓배송',
                 33000, 30000, 3000, '830', '소모품비', 'DEDUCTIBLE'
             )
@@ -620,17 +625,57 @@ def test_pc_cloud_bidirectional_sync_and_legacy_fallback(tmp_path, monkeypatch):
         cconn.commit()
         cconn.close()
 
+        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "true")
+        bkp_res = cloud_client.post(
+            "/api/v1/cloud/jobs/snapshot-backup",
+            json={"verify_archive_keys": False},
+            headers={"X-API-Key": "sync-key"},
+        )
+        assert bkp_res.status_code == 200
+        assert f"sololedger/{LATEST_DB_OBJECT_KEY}" in gcs_objects
+
+        def _cloud_scoped_bridge(req: httpx.Request) -> httpx.Response:
+            monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "true")
+            try:
+                raw_resp = cloud_client.request(
+                    method=req.method,
+                    url=str(req.url.raw_path, "ascii"),
+                    content=req.content,
+                    headers=dict(req.headers),
+                )
+            finally:
+                monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "false")
+            return httpx.Response(
+                status_code=raw_resp.status_code,
+                headers=dict(raw_resp.headers),
+                content=raw_resp.content,
+            )
+
+        cloud_bridge = httpx.MockTransport(_cloud_scoped_bridge)
+        monkeypatch.setenv("SOLOLEDGER_CLOUD_MODE", "false")
         pull_res = pull_cloud_snapshot_to_local(
             cloud_url="https://live-cloud.run.app",
             api_key="sync-key",
             db_path=str(pc_db),
             archive_dir=pc_archive,
-            transport=bridge_transport,
+            company_scope_mode="corporate",
+            transport=cloud_bridge,
         )
         assert pull_res["status"] == "pulled_from_cloud"
         safety_bkp = pull_res["local_result"]["safety_backup_path"]
         assert safety_bkp and "pre_sync_" in safety_bkp
         assert pull_res["local_result"]["fingerprint"]["tx_count"] == 3
+
+        post_status = get_cloud_sync_status(
+            cloud_url="https://live-cloud.run.app",
+            api_key="sync-key",
+            db_path=str(pc_db),
+            archive_dir=pc_archive,
+            transport=cloud_bridge,
+        )
+        assert post_status["in_sync"] is True
+        assert post_status["tx_count_match"] is True
+        assert post_status["amount_match"] is True
 
         with pytest.raises(ValueError, match="SHA-256 mismatch"):
             apply_sqlite_snapshot_bytes(

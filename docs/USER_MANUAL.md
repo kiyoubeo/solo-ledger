@@ -191,6 +191,10 @@ SoloLedger 세무 엔진이 자동 분류하는 1인 법인 핵심 계정과목 
    - `archive/exports/`: 세무사에게 바로 전달할 월별 `SoloLedger_기장원장_YYYYMM.csv` 및 `SoloLedger_세무증빙_YYYYMM.zip`
 2. **추후 중고 노트북 / 미니 PC를 24시간 무인 서버로 세팅할 때**:
    - 상세 절차는 [docs/SERVER_SETUP_GUIDE.md](./SERVER_SETUP_GUIDE.md)에 정리되어 있으며, 새 노트북에서 `scripts/server_service.ps1 configure-power` 및 `scripts/server_service.ps1 install` 두 줄만 실행하면 부팅 시 자동 실행과 매일 새벽 2시 NAS 자동 백업이 등록됩니다.
-3. **PC 버전 ↔ Google Cloud Run 원장·버전 동기화**:
-   - 대시보드 상단 **`☁️ PC·클라우드 동기화`** 버튼(또는 헤더 상태 배지)을 클릭하면 PC 버전과 Cloud Run 클라우드 버전의 소프트웨어 버전·전표 건수·인정경비 합계를 실시간으로 비교할 수 있습니다.
-   - PC에서 전표 업로드·분류를 마친 뒤 **`[⬆️ PC 원장 → 클라우드 반영]`**을 클릭하면 Cloud Run 컨테이너와 GCS 백업(`sololedger_prod_latest.db`)이 동시에 갱신되며, 프로그램 코드 버전 자체가 업데이트된 경우 `powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1 -SeedFromLocal`로 클라우드 이미지를 최신화합니다.
+3. **클라우드 본프로그램 운영 & PC 디버깅 단방향 동기화 (`Cloud → PC`)**:
+   - **본프로그램**은 **Google Cloud Run + GCS**에서 동작하며, 클라우드 운영 원장을 보호하기 위해 PC 데이터가 클라우드로 덮어써지는 요청(`PC → Cloud`)은 `403 Forbidden`으로 원천 차단됩니다.
+   - **PC 버전(`SoloLedger.exe`)**은 **디버깅·로컬 점검 전용 모드**이며, 상단 **`☁️ 클라우드 · PC 디버깅 동기화`** 창에서 클라우드 본프로그램 데이터를 PC로 가져오는(`Cloud → PC`, 전체 사업자 / 법인 디자인도하다 / 개인 이스케이프디 선택 가능) 단방향 동기화만 제공됩니다.
+4. **법인회사(`디자인도하다`) & 개인회사(`이스케이프디`) 분리 페이지 관리**:
+   - 상단 워크스페이스 전환 바 또는 전용 경로(`/dashboard/corporate` 법인회사 **디자인도하다**, `/dashboard/personal` 개인회사 **이스케이프디**)에서 두 사업자를 독립된 원장 DB·증빙 보관함·카드 정책으로 따로 관리할 수 있습니다.
+5. **세무사 제출용 ZIP · CSV 개별 다운로드 및 생성 이력 재다운로드**:
+   - **`📦 세무사 제출용 ZIP+CSV 생성 · 다운로드`** 창에서 패키지 생성 후 **세무증빙 ZIP**, **기장원장 CSV**, **경비제외 CSV**를 각각 따로 다운로드할 수 있으며, 하단 **생성 이력 테이블**에서 그동안 생성한 과거 회차의 ZIP과 CSV도 언제든 각각 다시 다운로드할 수 있습니다.

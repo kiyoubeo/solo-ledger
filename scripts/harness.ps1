@@ -767,7 +767,7 @@ function Invoke-DeployStatus([bool]$AsJson = $false) {
         $crVerNote = if ($rep.cloud_run.live_version) { "live=v$($rep.cloud_run.live_version), code=v$($rep.cloud_run.code_version)" } else { "unreachable" }
         Write-Host "Cloud Run ($($rep.cloud_run.url)) : $($rep.cloud_run.status) ($crVerNote)" -ForegroundColor $crColor
         if ($rep.cloud_run.status -eq "STALE") {
-            Write-Host "  -> Action required: powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1 -SeedFromLocal" -ForegroundColor Yellow
+            Write-Host "  -> Action required: powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1" -ForegroundColor Yellow
         }
     }
 

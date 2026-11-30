@@ -32,8 +32,9 @@ flowchart TD
     P8["Phase 8 (v1.3.0 — 완료)\n코어 경량 상태 그래프 엔진(workflow_graph)\n& 세무 마감 사전 감사 병렬 그래프(audit_graph)"]
     P9["Phase 9 (v1.4.0 — 완료)\nGoogle Cloud 서버리스 하이브리드(Cloud Run · GCS · Litestream)\n& Cloud Scheduler 트리거 · 로컬 NAS Pull 이중 백업"]
     P10["Phase 10 (v1.5.0 — 완료)\nBigQuery Property Graph 다년도 세무·공사원가 지식 그래프\n& GQL 리스크 감사 리포트"]
+    P11["Phase 11 (v1.6.0 — 완료)\n세무사 ZIP·CSV 개별/이력 다운로드 · 클라우드 본프로그램(PC 디버깅 단방향 동기화)\n법인(디자인도하다)·개인(이스케이프디) 분리 페이지 · 전 기능 진행/완료 표시 · 선택지 전수 검증 룰"]
 
-    P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7 --> P8 --> P9 --> P10
+    P1 --> P2 --> P3 --> P4 --> P5 --> P6 --> P7 --> P8 --> P9 --> P10 --> P11
 ```
 
 | 단계 | 목표 버전 | 핵심 개발 범위 | 주요 산출물 (`src/sololedger/`) | 예상 공수 | 현재 상태 |
@@ -48,6 +49,7 @@ flowchart TD
 | **Phase 8** | `v1.3.0` | 코어 경량 상태 그래프 엔진(전표 소명 순환 루프·체크포인트 중단/재개·세무 마감 사전 감사 병렬 그래프·코드/런타임 그래프 무결성 검증) | `workflow_graph.py`, `audit_graph.py`, `graph_engineering.py` | 10h | **완료 (`PASSED`)** |
 | **Phase 9** | `v1.4.0` | Google Cloud 서버리스 하이브리드 전환(`Cloud Run`·`Cloud Storage`·`Litestream`·`Cloud Scheduler`) 및 NAS Pull 백업 | `storage_backend.py`, `cloud_sync.py`, `deploy/cloudrun.yaml` | 10h | **완료 (`PASSED`)** |
 | **Phase 10** | `v1.5.0` | `BigQuery Property Graph` 다년도 세무·공사원가 지식 그래프 적재기 및 GQL 리스크 감사 리포트 | `bq_graph_exporter.py`, `sql/bigquery_property_graph.sql`, `scripts/setup_gcp_bigquery.ps1` | 8h | **완료 (`PASSED`)** |
+| **Phase 11** | `v1.6.0` | 세무사 ZIP·CSV 개별/이력 다운로드, 클라우드 본프로그램 & PC 디버깅 단방향 동기화, 법인('디자인도하다')·개인('이스케이프디') 분리 페이지, 전 기능 진행/완료 피드백, 체크리스트·선택지 전수 검증 룰 | `exporters.py`, `cloud_sync.py`, `config.py`, `dashboard.py`, `plan_verifier.py`, `docs/FEATURE_VERIFICATION_PLAN.md` | 10h | **완료 (`PASSED`)** |
 
 ---
 
@@ -237,6 +239,27 @@ flowchart TD
 
 ---
 
+### Phase 11: 세무사 패키지 개별·이력 다운로드, 클라우드 본프로그램 전환, 법인·개인 이원화 및 전수 검증 하네스 (`v1.6.0` — 완료)
+- **목적**: [FEATURE_VERIFICATION_PLAN.md](./FEATURE_VERIFICATION_PLAN.md) 설계에 따라 세무사 제출용 ZIP·CSV 개별 및 과거 생성분 재다운로드, 클라우드 본프로그램 중심 운영(PC는 디버깅 및 Cloud→PC 단방향 동기화만 허용, 클라우드의 PC 데이터 수신 원천 차단), 법인회사 **'디자인도하다'**와 개인회사 **'이스케이프디'** 독립 페이지 운영, 전 기능 진행사항·완료 메시지 피드백, 그리고 체크리스트·선택지 전수·비회귀 검토 룰을 완성합니다.
+- **세부 구현 과제**:
+  1. **세무사 제출용 ZIP·CSV 개별 다운로드 및 생성 이력 관리 (`exporters.py`, `sql/schema.sql`, `api.py`)**
+     - `tax_export_history` 테이블 및 `exports/history/` 불변 스냅샷 아카이빙(로컬 + GCS 연동)으로 생성 회차별 ZIP·기장원장 CSV·경비제외 CSV 보존.
+     - `GET /api/v1/exports/tax-pack/history`, `GET /api/v1/exports/tax-pack/history/{export_id}/download`, `GET /api/v1/exports/tax-pack/{year_month}/excluded-csv` 구현.
+  2. **클라우드 본프로그램 전환 · PC 디버깅 모드 및 단방향 동기화 보안 (`cloud_sync.py`, `desktop_app.py`, `api.py`)**
+     - 클라우드(`SOLOLEDGER_CLOUD_MODE=true`)를 본프로그램(`cloud_main`), PC를 디버깅 전용(`pc_debug`)으로 분리하고, 클라우드에서 PC 스냅샷 반영(`POST /api/v1/cloud/sync/apply-snapshot`) 및 PC→클라우드 푸시(`POST /api/v1/cloud/sync/push`)를 `403 Forbidden`으로 원천 차단.
+     - PC 디버깅 버전에서는 `POST /api/v1/cloud/sync/pull`을 통해 클라우드 본프로그램 원장(전체/법인/개인 선택)을 안전 백업 후 가져오는 단방향 동기화 지원.
+  3. **법인회사('디자인도하다') · 개인회사('이스케이프디') 독립 페이지 및 격리 운영 (`config.py`, `dashboard.py`, `api.py`)**
+     - `contextvars` 기반 무변형 물리 격리로 법인회사 **'디자인도하다'**(`GET /dashboard/corporate`)와 개인회사 **'이스케이프디'**(`GET /dashboard/personal`) 페이지·원장·증빙·카드정책을 완벽 분리하고 `GET /api/v1/companies` 제공.
+  4. **전 기능 진행사항·완료 메시지 표시 및 체크리스트·선택지 전수 검토 룰 (`dashboard.py`, `plan_verifier.py`)**
+     - 모든 대시보드 액션 실행 시 실시간 진행 상태(스피너·진행률·단계 안내)와 완료 요약 메시지(및 즉시 다운로드 액션) 표시.
+     - `plan_verifier.py`에 `verify_feature_verification_checklist` 룰을 통합해 체크리스트 완료, 선택지 전수 테스트(`parametrize`), 기존 기능 비회귀를 하네스에서 강제 검증.
+- **하네스 검증 테스트 (`tests/test_phase11_verification.py`)**:
+  - 세무사 ZIP·CSV·경비제외 CSV 개별 다운로드 및 다회차 이전 생성 내역 재다운로드·GCS 콜드스타트 복원 검증
+  - 클라우드 본프로그램의 PC 데이터 수신 차단(`403`) 및 PC 디버깅 모드의 클라우드 데이터 단방향 가져오기(전체/법인/개인) 검증
+  - 법인('디자인도하다')·개인('이스케이프디') 페이지 분리, 데이터 격리, 모든 선택지 전수 조합 및 Headless Chromium 진행/완료 UI 검증
+
+---
+
 ## 4. 디렉토리 및 모듈 확장 설계도
 
 ```text
@@ -247,6 +270,7 @@ SoloLedger/
 ├── docs/
 │   ├── ARCHITECTURE_SPEC.md        # [구축완료] 아키텍처 및 도메인 설계 원본 명세
 │   ├── CLOUD_AND_GRAPH_PLAN.md     # [구축완료] 그래프 엔지니어링 & Google Cloud 하이브리드 전환 설계서
+│   ├── FEATURE_VERIFICATION_PLAN.md # [Phase 11 완료] 기능 검증 체크리스트·선택지 전수·비회귀 검토 명세
 │   └── DEVELOPMENT_PLAN.md         # [본 문서] 단계별 마스터 개발 계획서
 ├── logs/                           # [구축완료] 변경 로그(dev_changes.jsonl) 및 검증 리포트
 ├── scripts/
@@ -300,7 +324,8 @@ SoloLedger/
     ├── test_desktop_app.py         # [Phase 7 완료] 데스크톱 번들·루프백 자동로그인·서버 수명주기 테스트
     ├── test_workflow_graph.py      # [Phase 8 완료] 상태 그래프 순환·체크포인트·사전 감사 테스트
     ├── test_cloud_storage.py       # [Phase 9 완료] 스토리지 추상화·클라우드 스케줄러 잡 테스트
-    └── test_bq_graph.py            # [Phase 10 완료] BigQuery 지식 그래프 직렬화·GQL 분석 테스트
+    ├── test_bq_graph.py            # [Phase 10 완료] BigQuery 지식 그래프 직렬화·GQL 분석 테스트
+    └── test_phase11_verification.py # [Phase 11 완료] 세무팩 이력·클라우드 단방향·법인/개인·선택지 전수 테스트
 ```
 
 ---

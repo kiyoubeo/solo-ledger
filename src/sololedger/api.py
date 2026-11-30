@@ -28,7 +28,7 @@ from sololedger.bq_graph_exporter import (
     provision_bigquery_dataset_and_graph,
 )
 from sololedger.cloud_sync import (
-    apply_sqlite_snapshot_bytes,
+    backup_all_companies_to_storage,
     backup_sqlite_snapshot_to_storage,
     export_consistent_sqlite_bytes,
     get_cloud_sync_status,
@@ -37,10 +37,18 @@ from sololedger.cloud_sync import (
     push_local_snapshot_to_cloud,
     read_local_runtime_configs_dict,
     resolve_archived_receipt_bytes,
-    restore_sqlite_snapshot_from_storage,
+    restore_all_companies_from_storage,
     run_cloud_email_sync_job,
 )
-from sololedger.config import PROJECT_ROOT, resolve_bundled_path, settings
+from sololedger.config import (
+    COMPANY_IDS,
+    PROJECT_ROOT,
+    company_scope,
+    get_company_profile,
+    normalize_company_id,
+    resolve_bundled_path,
+    settings,
+)
 from sololedger.dashboard import (
     build_dashboard_summary,
     bulk_update_transactions,
@@ -64,7 +72,11 @@ from sololedger.email_watcher import (
     sync_imap_order_emails,
     update_email_account_entry,
 )
-from sololedger.exporters import generate_tax_accountant_pack
+from sololedger.exporters import (
+    generate_tax_accountant_pack,
+    list_tax_pack_export_history,
+    resolve_tax_export_file_bytes,
+)
 from sololedger.graph_engineering import verify_engineering_graph
 from sololedger.importers import decode_csv_bytes, import_and_reconcile_hometax_csv
 from sololedger.merchant_service import (
@@ -142,28 +154,39 @@ async def _background_email_watcher_loop() -> None:
     while True:
         await asyncio.sleep(5.0)
         try:
-            cfg = load_email_watcher_config()
-            if not cfg.get("auto_poll_enabled"):
-                continue
-            interval = max(30, int(cfg.get("poll_interval_sec") or 120))
             now_ts = datetime.now().timestamp()
-            if now_ts - last_run_ts < interval:
+            min_interval = 120
+            any_enabled = False
+            for cid in COMPANY_IDS:
+                with company_scope(cid):
+                    cfg = load_email_watcher_config()
+                    if cfg.get("auto_poll_enabled"):
+                        any_enabled = True
+                        min_interval = min(
+                            min_interval,
+                            max(30, int(cfg.get("poll_interval_sec") or 120)),
+                        )
+            if not any_enabled or (now_ts - last_run_ts < min_interval):
                 continue
             last_run_ts = now_ts
 
-            poll_lb = min(int(cfg.get("lookback_days") or 365), 14)
+            def _poll_all_companies() -> None:
+                for cid in COMPANY_IDS:
+                    with company_scope(cid):
+                        cfg_c = load_email_watcher_config()
+                        if not cfg_c.get("auto_poll_enabled"):
+                            continue
+                        poll_lb = min(int(cfg_c.get("lookback_days") or 365), 14)
+                        init_db()
+                        conn = get_connection()
+                        cur = conn.cursor()
+                        try:
+                            sync_imap_order_emails(cur, max_messages=300, lookback_days=poll_lb)
+                            conn.commit()
+                        finally:
+                            conn.close()
 
-            def _poll_once() -> None:
-                init_db()
-                conn = get_connection()
-                cur = conn.cursor()
-                try:
-                    sync_imap_order_emails(cur, max_messages=300, lookback_days=poll_lb)
-                    conn.commit()
-                finally:
-                    conn.close()
-
-            await asyncio.to_thread(_poll_once)
+            await asyncio.to_thread(_poll_all_companies)
         except asyncio.CancelledError:
             break
         except Exception:
@@ -172,13 +195,15 @@ async def _background_email_watcher_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Initialize SQLite schema, seed rules, and start watcher when not in cloud mode."""
+    """Initialize SQLite schemas for both companies, seed rules, and start watcher when not in cloud mode."""
     if settings.cloud_mode and settings.storage_backend_type == "gcs" and settings.gcs_bucket:
         try:
-            restore_sqlite_snapshot_from_storage()
+            restore_all_companies_from_storage()
         except Exception:
             pass
-    init_db()
+    for cid in COMPANY_IDS:
+        with company_scope(cid):
+            init_db()
     watcher_task: Optional[asyncio.Task] = None
     if not settings.cloud_mode:
         watcher_task = asyncio.create_task(_background_email_watcher_loop())
@@ -190,7 +215,7 @@ async def lifespan(app: FastAPI):
             watcher_task.cancel()
         if settings.cloud_mode and settings.storage_backend_type == "gcs" and settings.gcs_bucket:
             try:
-                backup_sqlite_snapshot_to_storage(include_dated=False)
+                backup_all_companies_to_storage(include_dated=False)
             except Exception:
                 pass
 
@@ -283,37 +308,71 @@ def _has_valid_auth(
     return False
 
 
+def _resolve_request_company_id(request: Request) -> str:
+    """Resolve active company ('corporate' 디자인도하다 or 'personal' 이스케이프디) from path, query, or header."""
+    path_lower = (request.url.path or "").rstrip("/").lower()
+    if path_lower in ("/dashboard/personal", "/personal"):
+        return "personal"
+    if path_lower in ("/dashboard/corporate", "/corporate"):
+        return "corporate"
+    raw_q = request.query_params.get("company")
+    if raw_q is not None and str(raw_q).strip():
+        return normalize_company_id(raw_q)
+    raw_hdr = request.headers.get("x-sololedger-company")
+    if raw_hdr is not None and str(raw_hdr).strip():
+        return normalize_company_id(raw_hdr)
+    return "corporate"
+
+
 @app.middleware("http")
 async def add_private_network_access_header(request: Request, call_next):
-    """Allow HTTPS pages (e.g., mc.coupang.com) and mobile clients to call SoloLedger API."""
+    """Bind multi-company workspace context, persist Cloud snapshots, and set CORS/PNA headers."""
     ctx_token = _current_request_var.set(request)
     try:
         if request.method == "OPTIONS":
             resp = Response(status_code=204)
+            resolved_company = "corporate"
         else:
-            resp = await call_next(request)
-            if (
-                settings.cloud_mode
-                and settings.storage_backend_type == "gcs"
-                and settings.gcs_bucket
-                and request.method in ("POST", "PATCH", "DELETE")
-                and 200 <= resp.status_code < 300
-                and request.url.path
-                not in (
-                    "/login",
-                    "/api/v1/auth/login",
-                    "/api/v1/cloud/jobs/snapshot-backup",
-                    "/api/v1/cloud/jobs/email-sync",
-                    "/api/v1/cloud/sync/apply-snapshot",
+            try:
+                resolved_company = _resolve_request_company_id(request)
+            except ValueError as exc:
+                resp = Response(
+                    content=json.dumps({"detail": str(exc)}, ensure_ascii=False),
+                    status_code=400,
+                    media_type="application/json",
                 )
-            ):
-                try:
-                    await asyncio.to_thread(
-                        backup_sqlite_snapshot_to_storage,
-                        include_dated=False,
+                resp.headers["Access-Control-Allow-Origin"] = "*"
+                resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
+                resp.headers["Access-Control-Allow-Headers"] = "*"
+                resp.headers["Access-Control-Allow-Private-Network"] = "true"
+                return resp
+
+            with company_scope(resolved_company):
+                resp = await call_next(request)
+                if (
+                    settings.cloud_mode
+                    and settings.storage_backend_type == "gcs"
+                    and settings.gcs_bucket
+                    and request.method in ("POST", "PATCH", "DELETE")
+                    and 200 <= resp.status_code < 300
+                    and request.url.path
+                    not in (
+                        "/login",
+                        "/api/v1/auth/login",
+                        "/api/v1/cloud/jobs/snapshot-backup",
+                        "/api/v1/cloud/jobs/email-sync",
+                        "/api/v1/cloud/sync/apply-snapshot",
                     )
-                except Exception:
-                    pass
+                ):
+                    def _backup_active_company() -> None:
+                        with company_scope(resolved_company):
+                            backup_sqlite_snapshot_to_storage(include_dated=False)
+
+                    try:
+                        await asyncio.to_thread(_backup_active_company)
+                    except Exception:
+                        pass
+        resp.headers["X-SoloLedger-Company"] = resolved_company
         resp.headers["Access-Control-Allow-Origin"] = "*"
         resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PATCH, DELETE, OPTIONS"
         resp.headers["Access-Control-Allow-Headers"] = "*"
@@ -443,21 +502,84 @@ async def submit_login_page(request: Request):
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint verifying service and DB readiness."""
+    """Health check endpoint verifying service, runtime role, and DB readiness."""
     init_db()
     conn = get_connection()
     try:
         cur = conn.cursor()
         cur.execute("SELECT COUNT(*) FROM tax_classification_rules WHERE is_active = 1")
         active_rules = cur.fetchone()[0]
+        profile = settings.active_company_profile
         return {
             "status": "ok",
             "service": "sololedger-api",
             "version": __version__,
+            "runtime_role": settings.runtime_role,
+            "cloud_mode": settings.cloud_mode,
+            "pc_to_cloud_allowed": settings.allow_pc_to_cloud_push,
+            "allow_pc_to_cloud_push": settings.allow_pc_to_cloud_push,
+            "company_id": profile["company_id"],
+            "company_name": profile["company_name"],
             "active_tax_rules": active_rules,
         }
     finally:
         conn.close()
+
+
+@app.get("/api/v1/companies")
+async def list_companies_endpoint():
+    """List managed business entities ('디자인도하다' corporate & '이스케이프디' personal) and metrics."""
+    _verify_read_access()
+    active_cid = settings.active_company_id
+    items = []
+    for cid in COMPANY_IDS:
+        with company_scope(cid):
+            prof = get_company_profile(cid)
+            init_db()
+            conn = get_connection()
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    SELECT
+                        COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED' THEN 1 ELSE 0 END), 0)
+                            AS tx_count,
+                        COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                            AND COALESCE(account_code, '') != '900' THEN total_amount ELSE 0 END), 0)
+                            AS recognized_expense_total,
+                        COALESCE(SUM(CASE WHEN reconcile_status != 'CANCELED'
+                            AND (account_code = '999' OR (account_code != '900'
+                                 AND COALESCE(TRIM(counterparty_info), '') = ''))
+                            THEN 1 ELSE 0 END), 0)
+                            AS pending_action_count
+                    FROM card_transactions
+                    """
+                )
+                row = dict(cur.fetchone())
+                cur.execute("SELECT COUNT(*) FROM tax_export_history")
+                export_cnt = int(cur.fetchone()[0] or 0)
+            finally:
+                conn.close()
+            items.append(
+                {
+                    **prof,
+                    "is_active": cid == active_cid,
+                    "db_path": settings.db_path_for(cid),
+                    "tx_count": int(row["tx_count"] or 0),
+                    "recognized_expense_total": int(row["recognized_expense_total"] or 0),
+                    "active_total_amount": int(row["recognized_expense_total"] or 0),
+                    "pending_action_count": int(row["pending_action_count"] or 0),
+                    "export_history_count": export_cnt,
+                }
+            )
+    return {
+        "active_company_id": active_cid,
+        "runtime_role": settings.runtime_role,
+        "cloud_mode": settings.cloud_mode,
+        "pc_to_cloud_allowed": settings.allow_pc_to_cloud_push,
+        "count": len(items),
+        "companies": items,
+    }
 
 
 @app.post("/api/v1/webhooks/sms")
@@ -1063,6 +1185,62 @@ async def export_tax_pack_endpoint(
         conn.close()
 
 
+@app.get("/api/v1/exports/tax-pack/history")
+async def list_tax_pack_history_endpoint(
+    year_month: Optional[str] = Query(default=None),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """List all generated tax accountant submission packages (current & historical runs)."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            return list_tax_pack_export_history(cursor, year_month=year_month)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+    finally:
+        conn.close()
+
+
+@app.get("/api/v1/exports/tax-pack/history/{export_id}/download")
+async def download_tax_pack_history_item_endpoint(
+    export_id: int,
+    file_type: str = Query(default="zip", description="zip, csv, or excluded_csv"),
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Stream a previously generated ZIP, ledger CSV, or excluded CSV by historical export_id."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            raw_bytes, utf8_name, ascii_name, media_type = resolve_tax_export_file_bytes(
+                cursor,
+                file_type=file_type,
+                export_id=export_id,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+    finally:
+        conn.close()
+
+    encoded_name = quote(utf8_name)
+    headers = {
+        "Content-Disposition": (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{encoded_name}"
+        )
+    }
+    return Response(content=raw_bytes, media_type=media_type, headers=headers)
+
+
 @app.get("/api/v1/exports/tax-pack/{year_month}/download")
 async def download_tax_pack_zip_endpoint(
     year_month: str,
@@ -1071,42 +1249,58 @@ async def download_tax_pack_zip_endpoint(
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
-    """Stream SoloLedger_세무증빙_{year_month}.zip to mobile/remote clients for direct sharing."""
+    """Stream SoloLedger_세무증빙_{year_month}.zip (supporting local disk + GCS cold-start recovery)."""
     _verify_api_key(x_api_key, sololedger_api_key)
     if not re.fullmatch(r"\d{6}", year_month or ""):
         raise HTTPException(status_code=400, detail="Invalid year_month format (expected YYYYMM).")
 
-    zip_filename = f"SoloLedger_세무증빙_{year_month}.zip"
-    zip_path = settings.archive_dir / "exports" / zip_filename
-    if force_reexport or (auto_generate and not zip_path.exists()):
-        init_db()
-        conn = get_connection()
-        cursor = conn.cursor()
-        try:
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        raw_bytes: Optional[bytes] = None
+        utf8_name = ""
+        ascii_name = ""
+        media_type = "application/zip"
+        if not force_reexport:
+            try:
+                raw_bytes, utf8_name, ascii_name, media_type = resolve_tax_export_file_bytes(
+                    cursor,
+                    file_type="zip",
+                    year_month=year_month,
+                )
+            except LookupError:
+                raw_bytes = None
+
+        if raw_bytes is None and (force_reexport or auto_generate):
             generate_tax_accountant_pack(
                 cursor,
                 year_month=year_month,
-                force_reexport=force_reexport or (not zip_path.exists()),
+                force_reexport=True,
             )
             conn.commit()
-        finally:
-            conn.close()
+            try:
+                raw_bytes, utf8_name, ascii_name, media_type = resolve_tax_export_file_bytes(
+                    cursor,
+                    file_type="zip",
+                    year_month=year_month,
+                )
+            except LookupError:
+                raw_bytes = None
+    finally:
+        conn.close()
 
-    if not zip_path.exists() or not zip_path.is_file():
+    if raw_bytes is None:
         raise HTTPException(status_code=404, detail=f"Tax pack ZIP not found for {year_month}.")
 
-    encoded_name = quote(zip_filename)
+    encoded_name = quote(utf8_name)
     headers = {
         "Content-Disposition": (
-            f'attachment; filename="SoloLedger_tax_pack_{year_month}.zip"; '
+            f'attachment; filename="{ascii_name}"; '
             f"filename*=UTF-8''{encoded_name}"
         )
     }
-    return Response(
-        content=zip_path.read_bytes(),
-        media_type="application/zip",
-        headers=headers,
-    )
+    return Response(content=raw_bytes, media_type=media_type, headers=headers)
 
 
 @app.get("/api/v1/exports/tax-pack/{year_month}/csv")
@@ -1117,42 +1311,94 @@ async def download_tax_pack_csv_endpoint(
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
-    """Stream SoloLedger_기장원장_{year_month}.csv (UTF-8-BOM) to mobile/remote clients."""
+    """Stream SoloLedger_기장원장_{year_month}.csv (UTF-8-BOM) separately."""
     _verify_api_key(x_api_key, sololedger_api_key)
     if not re.fullmatch(r"\d{6}", year_month or ""):
         raise HTTPException(status_code=400, detail="Invalid year_month format (expected YYYYMM).")
 
-    csv_filename = f"SoloLedger_기장원장_{year_month}.csv"
-    csv_path = settings.archive_dir / "exports" / csv_filename
-    if force_reexport or (auto_generate and not csv_path.exists()):
-        init_db()
-        conn = get_connection()
-        cursor = conn.cursor()
-        try:
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        raw_bytes: Optional[bytes] = None
+        utf8_name = ""
+        ascii_name = ""
+        media_type = "text/csv; charset=utf-8"
+        if not force_reexport:
+            try:
+                raw_bytes, utf8_name, ascii_name, media_type = resolve_tax_export_file_bytes(
+                    cursor,
+                    file_type="csv",
+                    year_month=year_month,
+                )
+            except LookupError:
+                raw_bytes = None
+
+        if raw_bytes is None and (force_reexport or auto_generate):
             generate_tax_accountant_pack(
                 cursor,
                 year_month=year_month,
-                force_reexport=force_reexport or (not csv_path.exists()),
+                force_reexport=True,
             )
             conn.commit()
-        finally:
-            conn.close()
+            try:
+                raw_bytes, utf8_name, ascii_name, media_type = resolve_tax_export_file_bytes(
+                    cursor,
+                    file_type="csv",
+                    year_month=year_month,
+                )
+            except LookupError:
+                raw_bytes = None
+    finally:
+        conn.close()
 
-    if not csv_path.exists() or not csv_path.is_file():
+    if raw_bytes is None:
         raise HTTPException(status_code=404, detail=f"Tax pack CSV not found for {year_month}.")
 
-    encoded_name = quote(csv_filename)
+    encoded_name = quote(utf8_name)
     headers = {
         "Content-Disposition": (
-            f'attachment; filename="SoloLedger_ledger_{year_month}.csv"; '
+            f'attachment; filename="{ascii_name}"; '
             f"filename*=UTF-8''{encoded_name}"
         )
     }
-    return Response(
-        content=csv_path.read_bytes(),
-        media_type="text/csv; charset=utf-8",
-        headers=headers,
-    )
+    return Response(content=raw_bytes, media_type=media_type, headers=headers)
+
+
+@app.get("/api/v1/exports/tax-pack/{year_month}/excluded-csv")
+async def download_tax_pack_excluded_csv_endpoint(
+    year_month: str,
+    x_api_key: Optional[str] = Header(default=None),
+    sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
+):
+    """Stream standalone excluded personal/household CSV for YYYYMM."""
+    _verify_api_key(x_api_key, sololedger_api_key)
+    if not re.fullmatch(r"\d{6}", year_month or ""):
+        raise HTTPException(status_code=400, detail="Invalid year_month format (expected YYYYMM).")
+
+    init_db()
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            raw_bytes, utf8_name, ascii_name, media_type = resolve_tax_export_file_bytes(
+                cursor,
+                file_type="excluded_csv",
+                year_month=year_month,
+            )
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
+    finally:
+        conn.close()
+
+    encoded_name = quote(utf8_name)
+    headers = {
+        "Content-Disposition": (
+            f'attachment; filename="{ascii_name}"; '
+            f"filename*=UTF-8''{encoded_name}"
+        )
+    }
+    return Response(content=raw_bytes, media_type=media_type, headers=headers)
 
 
 @app.get("/api/v1/transactions")
@@ -1512,21 +1758,28 @@ async def cloud_email_sync_job_endpoint(
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
     x_cloudscheduler_secret: Optional[str] = Header(default=None),
 ):
-    """Cloud Scheduler endpoint to execute one-shot IMAP order email sync."""
+    """Cloud Scheduler endpoint to execute one-shot IMAP order email sync across companies."""
     _verify_cloud_job_auth(x_api_key, sololedger_api_key, x_cloudscheduler_secret)
     req = request or CloudEmailSyncJobRequest()
-    init_db()
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        return run_cloud_email_sync_job(
-            cursor,
-            lookback_days=req.lookback_days,
-            max_messages=req.max_messages,
-            backup_after_sync=req.backup_after_sync,
-        )
-    finally:
-        conn.close()
+    primary_cid = settings.active_company_id
+    per_company: Dict[str, Any] = {}
+    for cid in COMPANY_IDS:
+        with company_scope(cid):
+            init_db()
+            conn = get_connection()
+            cursor = conn.cursor()
+            try:
+                per_company[cid] = run_cloud_email_sync_job(
+                    cursor,
+                    lookback_days=req.lookback_days,
+                    max_messages=req.max_messages,
+                    backup_after_sync=req.backup_after_sync,
+                )
+            finally:
+                conn.close()
+    primary_res = dict(per_company[primary_cid])
+    primary_res["companies"] = per_company
+    return primary_res
 
 
 @app.post("/api/v1/cloud/jobs/snapshot-backup")
@@ -1536,10 +1789,13 @@ async def cloud_snapshot_backup_job_endpoint(
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
     x_cloudscheduler_secret: Optional[str] = Header(default=None),
 ):
-    """Cloud Scheduler endpoint to upload a hot SQLite snapshot to StorageBackend."""
+    """Cloud Scheduler endpoint to upload hot SQLite snapshots for all companies to StorageBackend."""
     _verify_cloud_job_auth(x_api_key, sololedger_api_key, x_cloudscheduler_secret)
     req = request or CloudSnapshotBackupRequest()
-    backup_res = backup_sqlite_snapshot_to_storage()
+    primary_cid = settings.active_company_id
+    all_backups = backup_all_companies_to_storage(include_dated=True)
+    backup_res = dict(all_backups[primary_cid])
+    backup_res["companies"] = all_backups
     if req.verify_archive_keys:
         store = get_storage_backend()
         backup_res["archive_keys_count"] = len(store.list_keys())
@@ -1602,24 +1858,17 @@ async def cloud_sync_apply_snapshot_endpoint(
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
-    """Validate and atomically apply an uploaded SQLite snapshot (+ GCS backup if active)."""
+    """Blocked by policy: Cloud main program rejects incoming PC data overwrite requests."""
     _verify_api_key(x_api_key, sololedger_api_key)
-    try:
-        raw_bytes = base64.b64decode(request.sqlite_base64, validate=True)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid base64 SQLite payload: {exc}") from exc
-
-    try:
-        return await asyncio.to_thread(
-            apply_sqlite_snapshot_bytes,
-            snapshot_bytes=raw_bytes,
-            expected_sha256=request.sha256,
-            configs=request.configs,
-            persist_to_storage=request.persist_to_storage,
-            create_safety_backup=request.create_safety_backup,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _ = request
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "클라우드 본프로그램 보호 정책에 의해 PC 데이터의 클라우드 동기화(덮어쓰기)가 차단되어 있습니다. "
+            "본프로그램은 클라우드에서 운영되며, PC 디버깅 버전에서 클라우드 데이터를 가져오는(Cloud → PC) "
+            "단방향 동기화만 허용됩니다."
+        ),
+    )
 
 
 @app.post("/api/v1/cloud/sync/push")
@@ -1628,23 +1877,16 @@ async def cloud_sync_push_endpoint(
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
-    """Push local PC ledger snapshot and runtime configs to Cloud Run + GCS."""
+    """Blocked by policy: PC -> Cloud push is disabled to protect Cloud main ledger."""
     _verify_api_key(x_api_key, sololedger_api_key)
-    if settings.cloud_mode and not request.cloud_url:
-        raise HTTPException(
-            status_code=400,
-            detail="현재 서버가 이미 클라우드 모드입니다. PC 앱에서 실행해 주세요.",
-        )
     try:
         return await asyncio.to_thread(
             push_local_snapshot_to_cloud,
             cloud_url=request.cloud_url,
             sync_configs=request.sync_configs,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"클라우드 동기화 전송 실패: {exc}") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @app.post("/api/v1/cloud/sync/pull")
@@ -1653,19 +1895,25 @@ async def cloud_sync_pull_endpoint(
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),
 ):
-    """Pull Cloud Run ledger snapshot to local PC (creates automatic local safety backup first)."""
+    """Pull Cloud Run main ledger snapshot into local PC debug environment (one-way Cloud -> PC)."""
     _verify_api_key(x_api_key, sololedger_api_key)
-    if settings.cloud_mode and not request.cloud_url:
+    if settings.cloud_mode:
         raise HTTPException(
-            status_code=400,
-            detail="현재 서버가 이미 클라우드 모드입니다. PC 앱에서 실행해 주세요.",
+            status_code=403,
+            detail=(
+                "현재 서버는 클라우드 본프로그램이므로 외부 원장 가져오기(덮어쓰기)가 차단되어 있습니다. "
+                "PC 디버깅 버전에서만 클라우드 데이터를 동기화할 수 있습니다."
+            ),
         )
     try:
         return await asyncio.to_thread(
             pull_cloud_snapshot_to_local,
             cloud_url=request.cloud_url,
             sync_configs=request.sync_configs,
+            company_scope_mode=request.company_scope,
         )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -2303,8 +2551,50 @@ async def generate_electronic_slips_endpoint(
         conn.close()
 
 
+def _render_company_dashboard_response(
+    company_id: Optional[str],
+    page_route: str,
+    year_month: Optional[str] = None,
+    year: Optional[int] = None,
+    quarter: Optional[str] = None,
+    card_last4: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    account_code: Optional[str] = None,
+):
+    if settings.require_auth and not _has_valid_auth():
+        return RedirectResponse(url="/login", status_code=303)
+    resolved_cid = normalize_company_id(company_id) if company_id else settings.active_company_id
+    with company_scope(resolved_cid):
+        init_db()
+        conn = get_connection()
+        cursor = conn.cursor()
+        try:
+            html_doc = render_dashboard_html(
+                cursor,
+                year_month=year_month,
+                year=year,
+                card_last4=card_last4,
+                start_date=start_date,
+                end_date=end_date,
+                account_code=account_code,
+                quarter=quarter,
+                page_base_path=page_route,
+            )
+            return HTMLResponse(content=html_doc)
+        finally:
+            conn.close()
+
+
+@app.get("/")
+async def root_redirect_endpoint():
+    """Redirect root URL directly to the management dashboard."""
+    return RedirectResponse(url="/dashboard", status_code=302)
+
+
 @app.get("/dashboard", response_class=HTMLResponse)
 async def render_dashboard_page(
+    company: Optional[str] = Query(default=None),
     year_month: Optional[str] = Query(default=None),
     year: Optional[int] = Query(default=None),
     quarter: Optional[str] = Query(default=None),
@@ -2313,26 +2603,69 @@ async def render_dashboard_page(
     end_date: Optional[str] = Query(default=None),
     account_code: Optional[str] = Query(default=None),
 ):
-    """Render the lightweight HTML5 management dashboard."""
-    if settings.require_auth and not _has_valid_auth():
-        return RedirectResponse(url="/login", status_code=303)
-    init_db()
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        html_doc = render_dashboard_html(
-            cursor,
-            year_month=year_month,
-            year=year,
-            card_last4=card_last4,
-            start_date=start_date,
-            end_date=end_date,
-            account_code=account_code,
-            quarter=quarter,
-        )
-        return HTMLResponse(content=html_doc)
-    finally:
-        conn.close()
+    """Render the lightweight HTML5 management dashboard (defaults to corporate '디자인도하다')."""
+    base_route = "/dashboard/personal" if (company and normalize_company_id(company) == "personal") else "/dashboard"
+    return _render_company_dashboard_response(
+        company_id=company,
+        page_route=base_route,
+        year_month=year_month,
+        year=year,
+        quarter=quarter,
+        card_last4=card_last4,
+        start_date=start_date,
+        end_date=end_date,
+        account_code=account_code,
+    )
+
+
+@app.get("/dashboard/corporate", response_class=HTMLResponse)
+@app.get("/corporate", response_class=HTMLResponse)
+async def render_corporate_dashboard_page(
+    year_month: Optional[str] = Query(default=None),
+    year: Optional[int] = Query(default=None),
+    quarter: Optional[str] = Query(default=None),
+    card_last4: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    account_code: Optional[str] = Query(default=None),
+):
+    """Render dedicated management dashboard page for Corporate Entity '디자인도하다'."""
+    return _render_company_dashboard_response(
+        company_id="corporate",
+        page_route="/dashboard/corporate",
+        year_month=year_month,
+        year=year,
+        quarter=quarter,
+        card_last4=card_last4,
+        start_date=start_date,
+        end_date=end_date,
+        account_code=account_code,
+    )
+
+
+@app.get("/dashboard/personal", response_class=HTMLResponse)
+@app.get("/personal", response_class=HTMLResponse)
+async def render_personal_dashboard_page(
+    year_month: Optional[str] = Query(default=None),
+    year: Optional[int] = Query(default=None),
+    quarter: Optional[str] = Query(default=None),
+    card_last4: Optional[str] = Query(default=None),
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+    account_code: Optional[str] = Query(default=None),
+):
+    """Render dedicated management dashboard page for Personal Business Entity '이스케이프디'."""
+    return _render_company_dashboard_response(
+        company_id="personal",
+        page_route="/dashboard/personal",
+        year_month=year_month,
+        year=year,
+        quarter=quarter,
+        card_last4=card_last4,
+        start_date=start_date,
+        end_date=end_date,
+        account_code=account_code,
+    )
 
 
 @app.get("/desktop-launch")

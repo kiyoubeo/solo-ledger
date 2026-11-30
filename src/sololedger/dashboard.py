@@ -985,9 +985,17 @@ def build_dashboard_summary(
 
     recognized_expense_total = total_expenditure - excluded_personal_total
     vehicle_summary = get_vehicle_expense_summary(cursor, year=target_year)
+    company_prof = settings.active_company_profile
 
     return {
         "app_env": settings.app_env,
+        "runtime_role": settings.runtime_role,
+        "cloud_mode": settings.cloud_mode,
+        "company_id": company_prof["company_id"],
+        "company_name": company_prof["company_name"],
+        "entity_type": company_prof["entity_type"],
+        "entity_label": company_prof["entity_label"],
+        "taxpayer_label": company_prof["taxpayer_label"],
         "db_path": str(settings.db_path),
         "nas_backup_dir": str(settings.nas_backup_dir),
         "year_month": target_ym,
@@ -1246,6 +1254,7 @@ def render_dashboard_html(
     end_date: Optional[str] = None,
     account_code: Optional[str] = None,
     quarter: Optional[str] = None,
+    page_base_path: Optional[str] = None,
 ) -> str:
     """Render server-side HTML5 management dashboard for SoloLedger."""
     summary = build_dashboard_summary(
@@ -1257,6 +1266,14 @@ def render_dashboard_html(
         end_date=end_date,
         account_code=account_code,
         quarter=quarter,
+    )
+    company_prof = settings.active_company_profile
+    active_cid = str(company_prof["company_id"])
+    is_personal = active_cid == "personal"
+    resolved_base_path = (
+        page_base_path
+        if page_base_path
+        else ("/dashboard/personal" if is_personal else "/dashboard")
     )
     veh = summary["vehicle_limit"]
     gauge_pct = min(100.0, float(veh["usage_ratio_pct"]))
@@ -1608,18 +1625,48 @@ def render_dashboard_html(
         if app_env_lower == "test"
         else ""
     )
+    comp_icon = "🏪" if is_personal else "🏢"
+    comp_name_esc = html.escape(str(company_prof["company_name"]))
+    comp_entity_esc = html.escape(str(company_prof["entity_label"]))
+    comp_taxpayer_esc = html.escape(str(company_prof["taxpayer_label"]))
+    card_term_esc = html.escape(str(company_prof["card_label"]))
+    expense_kpi_esc = html.escape(str(company_prof["expense_kpi_label"]))
+    excl_kpi_esc = html.escape(str(company_prof["excluded_kpi_title"]))
+    excl_kpi_sub_esc = html.escape(str(company_prof["excluded_kpi_sub"]))
+    company_badge_html = (
+        f'<span id="active-company-badge" class="badge env" '
+        f'style="background:{company_prof["badge_bg"]}; color:{company_prof["badge_fg"]};">'
+        f"{comp_icon} {comp_entity_esc}: {comp_name_esc}</span>"
+    )
+    runtime_role_badge_html = (
+        '<span id="runtime-role-badge" class="badge env no-print" '
+        'style="background:#dcfce7; color:#166534;">'
+        "☁️ 클라우드 본프로그램 (Main 운영)</span>"
+        if settings.cloud_mode
+        else '<span id="runtime-role-badge" class="badge env no-print" '
+        'style="background:#fae8ff; color:#6b21a8;" '
+        'title="본프로그램은 클라우드에서 운영되며, PC 버전은 디버깅 및 클라우드→PC 단방향 동기화 전용입니다">'
+        "🛠️ PC 디버깅 전용 모드</span>"
+    )
+    corp_tab_cls = "company-tab-btn" if is_personal else "company-tab-btn active"
+    pers_tab_cls = "company-tab-btn active" if is_personal else "company-tab-btn"
+    card_reg_btn_text = (
+        "💳 사업용카드 등록·설정 (이스케이프디)" if is_personal else "💳 법인카드 등록·설정"
+    )
     if corp_only_active:
         reg_names = ", ".join(
             str(c.get("label") or c.get("card_last4")) for c in reg_cards
         )
         cnt_suffix = f" ({len(reg_cards)}장)" if reg_cards else " (미등록)"
         tip_attr = html.escape(
-            f"등록 법인카드: {reg_names}" if reg_names else "클릭하여 법인카드 번호 등록·설정"
+            f"등록 {company_prof['card_label']}: {reg_names}"
+            if reg_names
+            else f"클릭하여 {company_prof['card_label']} 번호 등록·설정"
         )
         corp_mode_badge_html = (
             f'<span class="badge env" style="background:#dbeafe; color:#1e40af; cursor:pointer;" '
             f'title="{tip_attr}" onclick="openCorpCardModal()">'
-            f"🏢 법인카드 전용 모드{html.escape(cnt_suffix)}</span>"
+            f"{comp_icon} {card_term_esc} 전용 모드{html.escape(cnt_suffix)}</span>"
         )
     else:
         corp_mode_badge_html = ""
@@ -1642,10 +1689,34 @@ def render_dashboard_html(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SoloLedger v{__version__} — 1인 법인 경비·세무증빙 대시보드</title>
+  <title>SoloLedger v{__version__} — [{comp_entity_esc}: {comp_name_esc}] 경비·세무증빙 대시보드</title>
   <style>
     body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
            margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }}
+    .company-switcher-bar {{
+      display: flex; justify-content: space-between; align-items: center;
+      flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-radius: 10px;
+      background: {company_prof["banner_bg"]};
+      border: 1.5px solid {company_prof["banner_border"]};
+    }}
+    .company-tabs {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+    .company-tab-btn {{
+      display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px;
+      border-radius: 8px; font-size: 13px; font-weight: 700; text-decoration: none;
+      background: #ffffff; color: #334155; border: 1px solid #cbd5e1;
+      transition: all 0.15s ease;
+    }}
+    .company-tab-btn:hover {{ background: #f1f5f9; color: #0f172a; }}
+    .company-tab-btn.active {{
+      background: {company_prof["accent_color"]}; color: #ffffff;
+      border-color: {company_prof["accent_color"]};
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
+    }}
+    .company-newtab-link {{
+      font-size: 11px; color: #475569; text-decoration: none; padding: 3px 6px;
+      border-radius: 5px; background: rgba(255,255,255,0.75); border: 1px solid #cbd5e1;
+    }}
+    .company-newtab-link:hover {{ background: #ffffff; color: #0f172a; }}
     header {{ display: flex; flex-direction: column; gap: 14px;
               margin-bottom: 24px; border-bottom: 2px solid #e2e8f0; padding-bottom: 16px; }}
     .header-top {{ display: flex; justify-content: space-between; align-items: flex-start;
@@ -1965,17 +2036,43 @@ def render_dashboard_html(
             title="검색창 닫기 (Esc)">✕</button>
   </div>
   <header>
+    <div id="company-switcher-bar" class="company-switcher-bar no-print">
+      <div class="company-tabs">
+        <span style="font-size:12.5px; font-weight:800; color:#1e293b; margin-right:2px;">
+          🗂️ 사업자 워크스페이스 전환:
+        </span>
+        <a href="/dashboard/corporate" id="tab-company-corporate" class="{corp_tab_cls}"
+           onclick="return switchCompanyPage(event, '/dashboard/corporate', '법인회사 디자인도하다')">
+          🏢 법인회사: <strong>디자인도하다</strong>
+        </a>
+        <a href="/dashboard/corporate" target="_blank" rel="noopener"
+           class="company-newtab-link" title="디자인도하다(법인) 페이지를 새 탭으로 따로 열기">↗ 새탭</a>
+        <a href="/dashboard/personal" id="tab-company-personal" class="{pers_tab_cls}"
+           onclick="return switchCompanyPage(event, '/dashboard/personal', '개인회사 이스케이프디')">
+          🏪 개인회사: <strong>이스케이프디</strong>
+        </a>
+        <a href="/dashboard/personal" target="_blank" rel="noopener"
+           class="company-newtab-link" title="이스케이프디(개인) 페이지를 새 탭으로 따로 열기">↗ 새탭</a>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:#334155;">
+        <span>현재 관리 페이지: <strong>{comp_name_esc} ({comp_taxpayer_esc})</strong></span>
+        {runtime_role_badge_html}
+      </div>
+    </div>
     <div class="header-top">
       <div class="header-title-wrap">
         <h1>SoloLedger 경비·세무증빙 대시보드 (v{__version__})
+          {company_badge_html}
           {env_badge_html}
           {corp_mode_badge_html}
           <span id="cloud-sync-badge" class="badge env no-print"
                 style="background:#e0f2fe; color:#0369a1; cursor:pointer;"
-                title="클릭하여 PC·클라우드 버전 및 원장 동기화 상태를 확인합니다"
+                title="클릭하여 클라우드 본프로그램 운영 상태 및 단방향 동기화(Cloud→PC)를 확인합니다"
                 onclick="openCloudSyncModal()">☁️ 클라우드 상태 확인 중...</span>
         </h1>
         <div class="header-meta">
+          관리 사업자: <strong>{comp_name_esc} ({comp_entity_esc})</strong>
+          &nbsp;|&nbsp;
           귀속 연도: <strong>{summary['year']}년</strong>
           &nbsp;|&nbsp;
           조회 구간: <strong>{s_date} ~ {e_date}</strong>{active_q_meta_html}
@@ -1991,7 +2088,7 @@ def render_dashboard_html(
         <input type="file" id="eml-file-input" accept=".eml,.html,.htm,.txt" multiple
                style="display:none" onchange="uploadEmlFile(this)" />
         <button style="background:#0f766e;"
-                onclick="openCorpCardModal()">💳 법인카드 등록·설정</button>
+                onclick="openCorpCardModal()">{card_reg_btn_text}</button>
         <button title="Ctrl·Shift 클릭으로 여러 개의 명세서·홈택스 파일을 한꺼번에 일괄 업로드합니다."
                 onclick="document.getElementById('csv-file-input').click()">
           카드사/홈택스 전표 업로드
@@ -2008,11 +2105,12 @@ def render_dashboard_html(
         <button onclick="generateElectronicSlips()">전자 매출전표 일괄 생성</button>
         <button style="background:#7c3aed;"
                 onclick="openGraphAuditModal()">🕸️ 세무감사·지식그래프</button>
-        <button onclick="exportTaxPack('{summary['year_month']}')">
-          세무사 제출용 ZIP+CSV 생성
+        <button id="btn-open-tax-export-modal" style="background:#15803d;"
+                onclick="openTaxExportModal('{summary['year_month']}')">
+          📦 세무사 제출용 ZIP+CSV 생성 · 다운로드
         </button>
         <button style="background:#0369a1;" onclick="openCloudSyncModal()">
-          ☁️ PC·클라우드 동기화
+          ☁️ 클라우드 · PC 디버깅 동기화
         </button>
         <button class="secondary" onclick="backupToNas()">NAS(Z:\\) 백업 동기화</button>
         <button class="secondary" onclick="window.open('/manual', '_blank')">
@@ -2096,7 +2194,7 @@ def render_dashboard_html(
 
   <section class="cards">
     <div class="card">
-      <h3>법인 인정 경비 ({summary['total_tx_count'] - summary['excluded_personal_count']}건)</h3>
+      <h3>{expense_kpi_esc} ({summary['total_tx_count'] - summary['excluded_personal_count']}건)</h3>
       <div class="val">{summary['recognized_expense_total']:,}원</div>
       <div style="font-size:12px; color:#64748b; margin-top:4px;">
         총 결제액: {summary['total_expenditure']:,}원 ({summary['total_tx_count']}건)
@@ -2111,9 +2209,9 @@ def render_dashboard_html(
       <div class="val">{summary['non_deductible_total']:,}원</div>
     </div>
     <div class="card" style="border-color:#cbd5e1; background:#f8fafc;">
-      <h3>🚫 경비제외 · 가지급금 정산 ({summary['excluded_personal_count']}건)</h3>
+      <h3>{excl_kpi_esc} ({summary['excluded_personal_count']}건)</h3>
       <div class="val" style="color:#475569;">{summary['excluded_personal_total']:,}원</div>
-      <div style="font-size:12px; color:#64748b; margin-top:4px;">세무사 기장원장 별도 분리</div>
+      <div style="font-size:12px; color:#64748b; margin-top:4px;">{excl_kpi_sub_esc}</div>
     </div>
     <div class="card">
       <h3>미분류·소명 필요 건수</h3>
@@ -2861,10 +2959,17 @@ def render_dashboard_html(
   </div>
 
   <div id="cloud-sync-modal-backdrop" class="modal-backdrop no-print" onclick="onCloudSyncBackdropClick(event)">
-    <div class="modal-card" style="max-width:740px;">
+    <div class="modal-card" style="max-width:760px;">
       <div class="modal-header">
-        <strong>☁️ PC 버전 ↔ 클라우드(Cloud Run) 버전 · 원장 동기화</strong>
+        <strong>☁️ 클라우드 본프로그램 운영 &amp; PC 디버깅 단방향 동기화</strong>
         <button class="secondary" onclick="closeCloudSyncModal()">✕ 닫기</button>
+      </div>
+      <div class="slip-box" style="background:#fff7ed; border-color:#fdba74; margin-bottom:10px; font-size:12.5px;">
+        <strong>🔒 운영·동기화 보안 정책 (One-Way Cloud → PC):</strong><br/>
+        • <strong>본프로그램</strong>은 <strong>클라우드(Cloud Run + GCS)</strong>에서 동작하며,
+          클라우드에서는 PC 데이터를 동기화(덮어쓰기) 받지 않도록 차단되어 있습니다.<br/>
+        • <strong>PC 버전</strong>은 <strong>디버깅·로컬 점검용</strong>이며,
+          클라우드 본프로그램 데이터를 PC로 가져오는(<code>Cloud → PC</code>) 기능만 제공됩니다.
       </div>
       <div id="cloud-sync-summary-banner" class="slip-box"
            style="background:#f8fafc; border-color:#cbd5e1; margin-bottom:12px; font-size:13px;">
@@ -2874,9 +2979,9 @@ def render_dashboard_html(
         <table style="width:100%; font-size:13px;">
           <thead>
             <tr>
-              <th>비교 항목</th>
-              <th>💻 현재 서버 (PC)</th>
-              <th>☁️ 클라우드 (Cloud Run)</th>
+              <th>비교 항목 ({comp_name_esc})</th>
+              <th>🛠️ PC 디버깅 원장</th>
+              <th>☁️ 클라우드 본프로그램</th>
               <th>일치 상태</th>
             </tr>
           </thead>
@@ -2887,21 +2992,114 @@ def render_dashboard_html(
       </div>
       <div id="cloud-sync-actions-box" class="slip-box" style="background:#eff6ff; border-color:#93c5fd;">
         <div style="font-weight:800; color:#1e3a8a; margin-bottom:8px;">
-          🔄 원장 데이터 즉시 동기화 (Cloud Run 컨테이너 + GCS 백업 동시 반영)
+          ⬇️ 클라우드 본프로그램 데이터 → PC 디버깅 원장 단방향 동기화
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+          <label style="font-size:12px; font-weight:700;">동기화 범위 선택:</label>
+          <select id="cloud-pull-scope" style="font-size:12px; padding:5px 8px;">
+            <option value="all">전체 사업자 동시 동기화 (법인 디자인도하다 + 개인 이스케이프디)</option>
+            <option value="corporate">법인회사 디자인도하다만 동기화</option>
+            <option value="personal">개인회사 이스케이프디만 동기화</option>
+          </select>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="cloud-pull-configs-chk" checked />
+            카드·이메일 설정 함께 동기화
+          </label>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-          <button id="btn-cloud-push" style="background:#0284c7; font-weight:700;"
-                  onclick="pushLedgerToCloud()">⬆️ PC 원장 → 클라우드 반영</button>
-          <button id="btn-cloud-pull" class="secondary" style="font-weight:700;"
-                  onclick="pullLedgerFromCloud()">⬇️ 클라우드 원장 → PC 가져오기 (자동백업 후)</button>
+          <button id="btn-cloud-pull" style="background:#0284c7; font-weight:700;"
+                  onclick="pullLedgerFromCloud()">⬇️ 클라우드 데이터 → PC로 동기화 (자동백업 후)</button>
+          <span id="badge-cloud-push-blocked" class="badge warn"
+                style="padding:5px 9px; font-weight:700; font-size:11.5px;">
+            🔒 PC → 클라우드 반영 차단됨 (본프로그램 보호)
+          </span>
           <button class="secondary" onclick="loadCloudSyncStatus()">🔄 상태 새로고침</button>
           <a id="cloud-dashboard-open-link" href="#" target="_blank" rel="noopener"
              style="display:none; margin-left:auto; font-size:12.5px; font-weight:700; color:#1d4ed8;">
-            🌐 클라우드 대시보드 열기 ↗
+            🌐 클라우드 본프로그램 열기 ↗
           </a>
         </div>
         <div id="cloud-sync-action-result" style="margin-top:8px; font-size:12.5px; color:#334155;">
-          PC에서 전표 업로드·분류를 마친 뒤 [PC 원장 → 클라우드 반영]을 누르면 재배포 없이 즉시 동일해집니다.
+          PC 디버깅 모드에서 클라우드 본프로그램 데이터를 가져와 점검할 수 있습니다 (기존 PC 데이터는 자동 백업).
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="tax-export-modal-backdrop" class="modal-backdrop no-print" onclick="onTaxExportBackdropClick(event)">
+    <div class="modal-card" style="max-width:860px;">
+      <div class="modal-header">
+        <strong>📦 [{comp_entity_esc}: {comp_name_esc}] 세무사 제출용 ZIP+CSV 생성 · 개별 다운로드 · 생성 이력</strong>
+        <button class="secondary" onclick="closeTaxExportModal()">✕ 닫기</button>
+      </div>
+
+      <div class="slip-box" style="background:#f0fdf4; border:2px solid #16a34a; margin-bottom:12px;">
+        <div style="font-weight:800; color:#166534; margin-bottom:8px; font-size:14px;">
+          🚀 1. 새 세무사 제출용 패키지 생성 및 개별 다운로드 ({comp_name_esc})
+        </div>
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+          <label style="font-size:12.5px; font-weight:700;">귀속연월(YYYYMM):</label>
+          <input type="text" id="tax-export-ym" value="{html.escape(default_audit_ym)}"
+                 style="width:96px; font-weight:700;" placeholder="예: 202611" />
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="tax-export-force-chk" checked />
+            기출고 전표 포함 재생성
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="tax-export-audit-chk" checked />
+            사전 세무감사 실행
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; cursor:pointer;">
+            <input type="checkbox" id="tax-export-strict-chk" />
+            미분류 오류 시 생성 차단
+          </label>
+          <button id="btn-run-tax-export" style="background:#15803d; font-weight:800; padding:7px 14px;"
+                  onclick="executeTaxPackGeneration()">
+            📦 세무사 제출용 ZIP + CSV 생성 실행
+          </button>
+        </div>
+        <div id="tax-export-live-status" style="font-size:12.5px; color:#334155; margin-top:6px;">
+          귀속연월을 확인한 뒤 생성 버튼을 누르면 <strong>세무증빙 ZIP</strong>과 <strong>기장원장 CSV</strong>를
+          생성하고 각각 따로 다운로드할 수 있습니다.
+        </div>
+        <div id="tax-export-latest-downloads"
+             style="display:none; gap:8px; flex-wrap:wrap; align-items:center;
+                    margin-top:10px; padding-top:10px; border-top:1px dashed #86efac;">
+        </div>
+      </div>
+
+      <div class="slip-box" style="margin-bottom:0;">
+        <div style="display:flex; justify-content:space-between; align-items:center;
+                    flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+          <div style="font-weight:800; color:#0f172a; font-size:14px;">
+            🗂️ 2. 그동안 생성한 세무사 제출 패키지 이력 (언제든 ZIP · CSV 각각 다시 다운로드)
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <input type="text" id="tax-export-history-filter-ym" placeholder="전체 연월 (또는 YYYYMM)"
+                   style="width:145px; font-size:12px;" />
+            <button class="secondary" style="padding:4px 10px; font-size:12px;"
+                    onclick="loadTaxExportHistory()">🔄 이력 조회·새로고침</button>
+          </div>
+        </div>
+        <div id="tax-export-history-status" style="font-size:12px; color:#475569; margin-bottom:6px;"></div>
+        <div style="max-height:300px; overflow-y:auto; border:1px solid #cbd5e1; border-radius:8px; background:#fff;">
+          <table style="width:100%; font-size:12px;">
+            <thead>
+              <tr style="background:#f1f5f9;">
+                <th class="nowrap">회차</th>
+                <th class="nowrap">생성일시</th>
+                <th class="nowrap">사업자</th>
+                <th class="nowrap">귀속연월</th>
+                <th class="num nowrap">출고/제외 건수</th>
+                <th class="num nowrap">인정경비 합계</th>
+                <th class="num nowrap">공제 부가세</th>
+                <th class="nowrap">개별 다시 다운로드 (ZIP / CSV 분리)</th>
+              </tr>
+            </thead>
+            <tbody id="tax-export-history-tbody">
+              <tr><td colspan="8" class="empty">생성 이력을 불러오는 중...</td></tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </div>
@@ -2910,7 +3108,7 @@ def render_dashboard_html(
   <div id="upload-status-modal-backdrop" class="upload-status-backdrop no-print"
        role="alertdialog" aria-modal="true" aria-live="assertive"
        aria-labelledby="upload-status-title">
-    <div class="modal-card" style="max-width:520px;">
+    <div class="modal-card" style="max-width:540px;">
       <div style="display:flex; align-items:center; gap:14px; margin-bottom:10px;">
         <div id="upload-status-spinner" class="upload-spinner" aria-hidden="true"></div>
         <div id="upload-status-done-icon"
@@ -2939,6 +3137,9 @@ def render_dashboard_html(
            style="display:none; margin-top:12px; margin-bottom:0; background:#f0fdf4; border-color:#86efac;">
       </div>
 
+      <div id="upload-extra-actions"
+           style="display:none; flex-wrap:wrap; gap:8px; margin-top:10px;"></div>
+
       <div id="upload-file-log" class="upload-file-log" style="display:none;"></div>
 
       <div id="upload-status-footer"
@@ -2953,9 +3154,15 @@ def render_dashboard_html(
   </div>
 
   <script>
+    const ACTIVE_COMPANY_ID = '{html.escape(active_cid)}';
+    const ACTIVE_COMPANY_NAME = '{comp_name_esc}';
+    const ACTIVE_ENTITY_LABEL = '{comp_entity_esc}';
+    const DASHBOARD_BASE_PATH = '{html.escape(resolved_base_path)}';
+    const IS_CLOUD_MAIN_MODE = {'true' if settings.cloud_mode else 'false'};
     const API_HEADERS = {{
       'Content-Type': 'application/json',
-      'X-API-Key': '{html.escape(settings.api_key)}'
+      'X-API-Key': '{html.escape(settings.api_key)}',
+      'X-SoloLedger-Company': ACTIVE_COMPANY_ID
     }};
     const MIN_TX_DATE = '{min_d}';
     const MAX_TX_DATE = '{max_d}';
@@ -3238,20 +3445,39 @@ def render_dashboard_html(
 
     async function saveStatementForActiveTx() {{
       if (!activeModalTxId) return;
+      const txId = activeModalTxId;
       const inp = document.getElementById('modal-stmt-item');
       const itemVal = inp ? inp.value.trim() : '';
-      const accSelect = document.getElementById('acc-' + activeModalTxId);
+      const accSelect = document.getElementById('acc-' + txId);
       const bodyObj = {{ item_name: itemVal }};
       if (accSelect && accSelect.value) {{
         bodyObj.account_code = accSelect.value;
       }}
-      await fetch('/api/v1/transactions/' + activeModalTxId + '/statement', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify(bodyObj)
+      await runTrackedAction({{
+        title: '⏳ 거래명세서 품목 반영 및 발급 진행 중...',
+        stepLabel: '전표 #' + txId + ' 거래명세서 저장',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/' + txId + '/statement', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify(bodyObj)
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 거래명세서 저장 완료',
+        doneSubtitle: '전표 #' + txId + ' 품목 반영 및 전자 거래명세서 발급이 완료되었습니다.',
+        buildSummary: function(data) {{
+          return '저장 파일: <code>' + escapeUploadHtml(data.archived_file_name || '-') + '</code>';
+        }},
+        onConfirm: async function() {{
+          await openReceiptModal(txId, 'STATEMENT');
+          window.location.reload();
+        }}
       }});
-      await openReceiptModal(activeModalTxId, 'STATEMENT');
-      window.location.reload();
     }}
 
     function triggerRowStatementUpload(txId) {{
@@ -3401,6 +3627,18 @@ def render_dashboard_html(
         }});
       }}
     }}
+    function switchCompanyPage(ev, targetPath, label) {{
+      if (ev && (ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.button === 1)) {{
+        return true;
+      }}
+      if (ev && typeof ev.preventDefault === 'function') {{
+        ev.preventDefault();
+      }}
+      openUploadLoadingModal('🗂️ [' + (label || targetPath) + '] 페이지 전환 진행 중...', 1);
+      updateUploadLoadingProgress(1, 1, label || targetPath, false);
+      window.location.href = targetPath;
+      return false;
+    }}
     function applyFilters() {{
       const s = document.getElementById('start-date').value;
       const e = document.getElementById('end-date').value;
@@ -3411,7 +3649,9 @@ def render_dashboard_html(
               + '&end_date=' + encodeURIComponent(e)
               + '&card_last4=' + encodeURIComponent(card)
               + '&account_code=' + encodeURIComponent(acc);
-      window.location.href = '/dashboard' + q;
+      openUploadLoadingModal('⏳ 조건별 원장 조회 진행 중...', 1);
+      updateUploadLoadingProgress(1, 1, ACTIVE_COMPANY_NAME + ' 기간·필터 조회', false);
+      window.location.href = DASHBOARD_BASE_PATH + q;
     }}
     function filterByCard(cardCode) {{
       const s = document.getElementById('start-date').value;
@@ -3422,7 +3662,9 @@ def render_dashboard_html(
               + '&end_date=' + encodeURIComponent(e)
               + '&card_last4=' + encodeURIComponent(cardCode)
               + '&account_code=' + encodeURIComponent(acc);
-      window.location.href = '/dashboard' + q;
+      openUploadLoadingModal('⏳ 카드별 전표 필터 조회 진행 중...', 1);
+      updateUploadLoadingProgress(1, 1, '카드 필터: ' + cardCode, false);
+      window.location.href = DASHBOARD_BASE_PATH + q;
     }}
     function filterByAccount(accCode) {{
       const s = document.getElementById('start-date').value;
@@ -3432,7 +3674,9 @@ def render_dashboard_html(
               + '&end_date=' + encodeURIComponent(e)
               + '&card_last4=' + encodeURIComponent(card)
               + '&account_code=' + encodeURIComponent(accCode || 'ALL');
-      window.location.href = '/dashboard' + q;
+      openUploadLoadingModal('⏳ 계정과목별 필터 조회 진행 중...', 1);
+      updateUploadLoadingProgress(1, 1, '계정 필터: ' + (accCode || 'ALL'), false);
+      window.location.href = DASHBOARD_BASE_PATH + q;
     }}
     let activeLedgerAccountFilter = '';
     function toggleAccountDetail(accCode) {{
@@ -3523,17 +3767,29 @@ def render_dashboard_html(
       if (accVal) {{
         bodyObj.account_code = accVal;
       }}
-      const res = await fetch('/api/v1/transactions/' + txId, {{
-        method: 'PATCH',
-        headers: API_HEADERS,
-        body: JSON.stringify(bodyObj)
+      await runTrackedAction({{
+        title: '⏳ 전표 계정·적요 저장 진행 중...',
+        stepLabel: '전표 #' + txId + ' 변경사항 반영',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/' + txId, {{
+            method: 'PATCH',
+            headers: API_HEADERS,
+            body: JSON.stringify(bodyObj)
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 전표 저장 완료',
+        doneSubtitle: '전표 #' + txId + ' 계정과목 및 적요가 원장에 반영되었습니다.',
+        buildSummary: function() {{
+          return '반영 전표: <strong>#' + txId + '</strong>'
+            + (accVal ? ' · 계정코드: <strong>' + escapeUploadHtml(accVal) + '</strong>' : '');
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      if (!res.ok) {{
-        const err = await res.json().catch(() => ({{}}));
-        window.alert('전표 저장 실패: ' + (err.detail || res.status));
-        return;
-      }}
-      window.location.reload();
     }}
     function selectQuarterRange(val) {{
       if (!val || !val.includes('|')) return;
@@ -3662,31 +3918,59 @@ def render_dashboard_html(
       if (accVal) {{
         bodyObj.account_code = accVal;
       }}
-      const res = await fetch('/api/v1/transactions/' + txId, {{
-        method: 'PATCH',
-        headers: API_HEADERS,
-        body: JSON.stringify(bodyObj)
+      await runTrackedAction({{
+        title: '⏳ 전표 계정·품목 소명 저장 진행 중...',
+        stepLabel: '전표 #' + txId + ' 소명 및 계정 반영',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/' + txId, {{
+            method: 'PATCH',
+            headers: API_HEADERS,
+            body: JSON.stringify(bodyObj)
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 전표 저장 완료',
+        doneSubtitle: '전표 #' + txId + ' 계정과목·적요가 원장에 반영되었습니다.',
+        buildSummary: function() {{
+          return '반영 전표: <strong>#' + txId + '</strong>'
+            + (accVal ? ' · 계정코드: <strong>' + escapeUploadHtml(accVal) + '</strong>' : '');
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      if (!res.ok) {{
-        const err = await res.json().catch(() => ({{}}));
-        window.alert('전표 저장 실패: ' + (err.detail || res.status));
-        return;
-      }}
-      window.location.reload();
     }}
     async function excludeTxPersonal(txId) {{
       const memoInput = document.getElementById('memo-' + txId);
       const customMemo = memoInput ? String(memoInput.value || '').trim() : '';
-      await fetch('/api/v1/transactions/' + txId, {{
-        method: 'PATCH',
-        headers: API_HEADERS,
-        body: JSON.stringify({{
-          account_code: '900',
-          counterparty_info: customMemo || null,
-          apply_to_same_merchant: false
-        }})
+      await runTrackedAction({{
+        title: '⏳ 경비제외(900) 전환 처리 진행 중...',
+        stepLabel: '전표 #' + txId + ' 경비 제외 반영',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/' + txId, {{
+            method: 'PATCH',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              account_code: '900',
+              counterparty_info: customMemo || null,
+              apply_to_same_merchant: false
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 경비제외(900) 처리 완료',
+        doneSubtitle: '전표 #' + txId + ' 건이 인정 경비에서 제외되었습니다.',
+        buildSummary: function() {{
+          return '전표 <strong>#' + txId + '</strong> → 계정코드 <strong>900 (경비제외)</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     function getSelectedPendingCheckboxes() {{
       return Array.from(document.querySelectorAll('.pending-row-chk')).filter((el) => {{
@@ -3732,22 +4016,34 @@ def render_dashboard_html(
         return;
       }}
       const txIds = selected.map((el) => parseInt(el.value, 10)).filter((n) => n > 0);
-      const res = await fetch('/api/v1/transactions/bulk-update', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{
-          tx_ids: txIds,
-          account_code: accCode,
-          counterparty_info: memoTxt || null,
-          apply_to_same_merchant: false
-        }})
+      await runTrackedAction({{
+        title: '⏳ 선택 전표 일괄 분류·저장 진행 중...',
+        stepLabel: '선택 전표 ' + txIds.length + '건 계정(' + accCode + ') 반영',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/bulk-update', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              tx_ids: txIds,
+              account_code: accCode,
+              counterparty_info: memoTxt || null,
+              apply_to_same_merchant: false
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 선택 전표 일괄 저장 완료',
+        doneSubtitle: '총 ' + txIds.length + '건의 전표 분류가 일괄 반영되었습니다.',
+        buildSummary: function(data) {{
+          return '반영 건수: <strong>' + Number(data.updated_count || txIds.length)
+            + '건</strong> · 계정코드: <strong>' + escapeUploadHtml(accCode) + '</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      if (!res.ok) {{
-        const err = await res.json().catch(() => ({{}}));
-        window.alert('일괄 저장 실패: ' + (err.detail || res.status));
-        return;
-      }}
-      window.location.reload();
     }}
     async function bulkExcludeSelectedPending() {{
       const selected = getSelectedPendingCheckboxes();
@@ -3758,17 +4054,33 @@ def render_dashboard_html(
       const memoEl = document.getElementById('bulk-memo-input');
       const memoTxt = memoEl ? String(memoEl.value || '').trim() : '';
       const txIds = selected.map((el) => parseInt(el.value, 10)).filter((n) => n > 0);
-      await fetch('/api/v1/transactions/bulk-update', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{
-          tx_ids: txIds,
-          account_code: '900',
-          counterparty_info: memoTxt || null,
-          apply_to_same_merchant: false
-        }})
+      await runTrackedAction({{
+        title: '⏳ 선택 전표 일괄 경비제외(900) 처리 진행 중...',
+        stepLabel: '선택 전표 ' + txIds.length + '건 경비제외 전환',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/bulk-update', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              tx_ids: txIds,
+              account_code: '900',
+              counterparty_info: memoTxt || null,
+              apply_to_same_merchant: false
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 선택 전표 일괄 경비제외 완료',
+        doneSubtitle: '총 ' + txIds.length + '건이 경비제외(900)로 처리되었습니다.',
+        buildSummary: function(data) {{
+          return '경비제외 반영: <strong>' + Number(data.updated_count || txIds.length) + '건</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     async function bulkDeleteSelectedPending() {{
       const selected = getSelectedPendingCheckboxes();
@@ -3778,16 +4090,32 @@ def render_dashboard_html(
       }}
       const txIds = selected.map((el) => parseInt(el.value, 10)).filter((n) => n > 0);
       const msg = '선택한 ' + txIds.length + '건의 전표를 원장에서 영구 삭제하시겠습니까?\\n'
-        + '(실제 법인카드 개인지출은 삭제 대신 [경비제외(900)] 처리를 권장합니다.)';
+        + '(실제 카드 개인지출은 삭제 대신 [경비제외(900)] 처리를 권장합니다.)';
       if (!window.confirm(msg)) {{
         return;
       }}
-      await fetch('/api/v1/transactions/bulk-delete', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{ tx_ids: txIds }})
+      await runTrackedAction({{
+        title: '⏳ 선택 전표 일괄 삭제 진행 중...',
+        stepLabel: '전표 ' + txIds.length + '건 원장 삭제',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/bulk-delete', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{ tx_ids: txIds }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 선택 전표 삭제 완료',
+        doneSubtitle: '선택한 ' + txIds.length + '건의 전표가 삭제되었습니다.',
+        buildSummary: function(data) {{
+          return '삭제 건수: <strong>' + Number(data.deleted_count || txIds.length) + '건</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     async function deleteSingleTx(txId) {{
       const msg = '전표 #' + txId + ' 건을 원장에서 삭제하시겠습니까?\\n'
@@ -3795,35 +4123,102 @@ def render_dashboard_html(
       if (!window.confirm(msg)) {{
         return;
       }}
-      await fetch('/api/v1/transactions/' + txId, {{
-        method: 'DELETE',
-        headers: API_HEADERS
+      await runTrackedAction({{
+        title: '⏳ 전표 삭제 진행 중...',
+        stepLabel: '전표 #' + txId + ' 삭제 처리',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/transactions/' + txId, {{
+            method: 'DELETE',
+            headers: API_HEADERS
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 전표 삭제 완료',
+        doneSubtitle: '전표 #' + txId + ' 건이 원장에서 삭제되었습니다.',
+        buildSummary: function() {{
+          return '삭제 완료 전표: <strong>#' + txId + '</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     async function importPhoneSms() {{
-      await fetch('/api/v1/system/import-phone-sms', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{ limit: 1500 }})
+      await runTrackedAction({{
+        title: '⏳ USB 휴대폰 문자 수집 및 원장 반영 진행 중...',
+        stepLabel: 'ADB 연결 확인 및 등록 카드 결제 문자 파싱 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/system/import-phone-sms', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{ limit: 1500 }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ USB 휴대폰 문자 가져오기 완료',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장에 휴대폰 결제 문자 수집 결과가 반영되었습니다.',
+        buildSummary: function(data) {{
+          return '스캔 문자: <strong>' + Number(data.scanned_messages || data.total_scanned || 0)
+            + '건</strong> · 신규 반영 전표: <strong>'
+            + Number(data.imported_count || data.created_count || 0) + '건</strong>';
+        }},
+        onConfirm: function() {{ window.location.href = DASHBOARD_BASE_PATH + '?year_month=ALL'; }}
       }});
-      window.location.href = '/dashboard?year_month=ALL';
     }}
     async function reapplyRules() {{
-      await fetch('/api/v1/system/reapply-rules', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{}})
+      await runTrackedAction({{
+        title: '⏳ 스마트 자동분류 규칙 일괄 적용 진행 중...',
+        stepLabel: ACTIVE_COMPANY_NAME + ' 전표 자동분류 및 세무 규칙 매칭 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/system/reapply-rules', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{}})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 스마트 자동분류 실행 완료',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장의 미분류 및 가맹점 규칙 재분류가 완료되었습니다.',
+        buildSummary: function(data) {{
+          return '검사 전표: <strong>' + Number(data.scanned_count || 0) + '건</strong>'
+            + ' · 자동 분류 갱신: <strong>' + Number(data.updated_count || 0) + '건</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     async function generateElectronicSlips() {{
-      await fetch('/api/v1/scraper/generate-slips', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{ force_regenerate: false }})
+      await runTrackedAction({{
+        title: '⏳ 전자 매출전표 일괄 생성 진행 중...',
+        stepLabel: ACTIVE_COMPANY_NAME + ' 카드 승인 전표 이미지·증빙 생성 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/scraper/generate-slips', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{ force_regenerate: false }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 전자 매출전표 일괄 생성 완료',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장의 전자 매출전표 발급 및 보관이 완료되었습니다.',
+        buildSummary: function(data) {{
+          return '생성된 전자 매출전표: <strong>' + Number(data.generated_slips_count || 0) + '건</strong>';
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     let uploadModalState = 'idle';
     let uploadModalAfterConfirm = null;
@@ -3877,6 +4272,7 @@ def render_dashboard_html(
       const lbl = document.getElementById('upload-progress-label');
       const pct = document.getElementById('upload-progress-percent');
       const sumBox = document.getElementById('upload-summary-box');
+      const extraBox = document.getElementById('upload-extra-actions');
       const logBox = document.getElementById('upload-file-log');
       const ftr = document.getElementById('upload-status-footer');
       if (sp) sp.style.display = 'block';
@@ -3886,11 +4282,15 @@ def render_dashboard_html(
         sub.textContent = '완료될 때까지 다른 기능을 클릭할 수 없습니다. 잠시만 기다려 주세요.';
       }}
       if (bar) bar.style.width = '0%';
-      if (lbl) lbl.textContent = '총 ' + totalCount + '개 파일 준비 중...';
+      if (lbl) lbl.textContent = '총 ' + totalCount + '개 작업 준비 중...';
       if (pct) pct.textContent = '0%';
       if (sumBox) {{
         sumBox.style.display = 'none';
         sumBox.innerHTML = '';
+      }}
+      if (extraBox) {{
+        extraBox.style.display = 'none';
+        extraBox.innerHTML = '';
       }}
       if (logBox) {{
         logBox.style.display = 'none';
@@ -3911,7 +4311,7 @@ def render_dashboard_html(
       if (pct) pct.textContent = percent + '%';
       if (lbl) {{
         const prefix = '(' + currentIndex + ' / ' + safeTotal + ') ';
-        lbl.textContent = prefix + (completedCurrent ? '처리 완료: ' : '업로드 중: ') + (fileName || '');
+        lbl.textContent = prefix + (completedCurrent ? '처리 완료: ' : '진행 중: ') + (fileName || '');
       }}
     }}
 
@@ -3939,6 +4339,7 @@ def render_dashboard_html(
       const lbl = document.getElementById('upload-progress-label');
       const pct = document.getElementById('upload-progress-percent');
       const sumBox = document.getElementById('upload-summary-box');
+      const extraBox = document.getElementById('upload-extra-actions');
       const ftr = document.getElementById('upload-status-footer');
       const btn = document.getElementById('upload-status-confirm-btn');
       if (bd) {{
@@ -3951,15 +4352,24 @@ def render_dashboard_html(
         ic.style.display = 'block';
       }}
       if (ttl) ttl.textContent = (opts && opts.title) || '업로드 실행 완료';
-      if (sub) sub.textContent = (opts && opts.subtitle) || '업로드 처리가 완료되었습니다.';
+      if (sub) sub.textContent = (opts && opts.subtitle) || '처리가 완료되었습니다.';
       if (bar) bar.style.width = '100%';
       if (pct) pct.textContent = '100%';
-      if (lbl) lbl.textContent = '모든 파일 처리 완료';
+      if (lbl) lbl.textContent = (opts && opts.progressDoneText) || '모든 처리 완료';
       if (sumBox && opts && opts.summaryHtml) {{
         sumBox.style.background = opts.boxBg || '#f0fdf4';
         sumBox.style.borderColor = opts.boxBorder || '#86efac';
         sumBox.innerHTML = opts.summaryHtml;
         sumBox.style.display = 'block';
+      }}
+      if (extraBox) {{
+        if (opts && opts.extraActionsHtml) {{
+          extraBox.innerHTML = opts.extraActionsHtml;
+          extraBox.style.display = 'flex';
+        }} else {{
+          extraBox.innerHTML = '';
+          extraBox.style.display = 'none';
+        }}
       }}
       if (ftr) ftr.style.display = 'flex';
       if (btn) {{
@@ -3977,6 +4387,47 @@ def render_dashboard_html(
       if (bd) bd.classList.remove('open', 'busy');
       if (typeof cb === 'function') {{
         cb();
+      }}
+    }}
+
+    async function runTrackedAction(opts) {{
+      if (uploadModalState === 'loading') return null;
+      const titleText = (opts && opts.title) || '⏳ 기능 실행 중 (로딩 중...)';
+      const stepLabel = (opts && opts.stepLabel) || '요청 처리 중...';
+      openUploadLoadingModal(titleText, 1);
+      updateUploadLoadingProgress(1, 1, stepLabel, false);
+      try {{
+        const result = await opts.runFn();
+        updateUploadLoadingProgress(1, 1, stepLabel, true);
+        const summaryHtml = (opts && typeof opts.buildSummary === 'function')
+          ? opts.buildSummary(result)
+          : ((opts && opts.summaryHtml) || '요청한 작업이 정상적으로 완료되었습니다.');
+        const extraHtml = (opts && typeof opts.buildExtraActions === 'function')
+          ? opts.buildExtraActions(result)
+          : ((opts && opts.extraActionsHtml) || '');
+        showUploadCompletionModal({{
+          icon: (opts && opts.doneIcon) || '✅',
+          title: (opts && opts.doneTitle) || '✅ 작업 실행 완료',
+          subtitle: (opts && opts.doneSubtitle) || '요청한 작업이 정상적으로 완료되었습니다.',
+          summaryHtml: summaryHtml,
+          extraActionsHtml: extraHtml,
+          boxBg: '#f0fdf4',
+          boxBorder: '#86efac',
+          onConfirm: (opts && typeof opts.onConfirm === 'function') ? opts.onConfirm : null
+        }});
+        return result;
+      }} catch (err) {{
+        const errMsg = (err && err.message) ? err.message : String(err);
+        showUploadCompletionModal({{
+          icon: '❌',
+          title: (opts && opts.errorTitle) || '❌ 작업 실행 실패',
+          subtitle: '처리 중 오류가 발생했습니다. 아래 상세 내용을 확인해 주세요.',
+          summaryHtml: '오류 상세: <strong>' + escapeUploadHtml(errMsg) + '</strong>',
+          boxBg: '#fef2f2',
+          boxBorder: '#fca5a5',
+          onConfirm: null
+        }});
+        return null;
       }}
     }}
 
@@ -4119,7 +4570,7 @@ def render_dashboard_html(
         boxBg: allOk ? '#f0fdf4' : (partialOk ? '#fffbeb' : '#fef2f2'),
         boxBorder: allOk ? '#86efac' : (partialOk ? '#fcd34d' : '#fca5a5'),
         onConfirm: successFiles > 0
-          ? function() {{ window.location.href = '/dashboard?year_month=ALL'; }}
+          ? function() {{ window.location.href = DASHBOARD_BASE_PATH + '?year_month=ALL'; }}
           : null
       }});
     }}
@@ -4197,18 +4648,226 @@ def render_dashboard_html(
       if (!files.length) return;
       runBatchStatementIngest(files, 'HOMETAX');
     }}
-    async function exportTaxPack(yearMonth) {{
-      const ymInput = document.getElementById('audit-year-month');
-      let targetYm = String(yearMonth || '').replace(/\\D/g, '');
-      if (targetYm.length !== 6 && ymInput) {{
-        targetYm = String(ymInput.value || '').replace(/\\D/g, '');
+
+    function openTaxExportModal(defaultYm) {{
+      const bd = document.getElementById('tax-export-modal-backdrop');
+      const ymEl = document.getElementById('tax-export-ym');
+      if (ymEl && defaultYm) {{
+        const cleanYm = String(defaultYm).replace(/\\D/g, '');
+        if (cleanYm.length === 6) ymEl.value = cleanYm;
       }}
-      if (targetYm.length === 6) {{
+      if (bd) bd.classList.add('open');
+      loadTaxExportHistory();
+    }}
+
+    function closeTaxExportModal() {{
+      const bd = document.getElementById('tax-export-modal-backdrop');
+      if (bd) bd.classList.remove('open');
+    }}
+
+    function onTaxExportBackdropClick(ev) {{
+      if (ev.target && ev.target.id === 'tax-export-modal-backdrop') {{
+        closeTaxExportModal();
+      }}
+    }}
+
+    async function downloadTaxExportFile(url, fallbackFilename) {{
+      if (!url) return;
+      const dlHeaders = {{
+        'X-API-Key': API_HEADERS['X-API-Key'],
+        'X-SoloLedger-Company': ACTIVE_COMPANY_ID
+      }};
+      await runTrackedAction({{
+        title: '⏳ 세무 제출 파일 다운로드 진행 중...',
+        stepLabel: (fallbackFilename || '파일') + ' 수신 중',
+        runFn: async function() {{
+          const res = await fetch(url, {{ headers: dlHeaders }});
+          if (!res.ok) {{
+            const errData = await res.json().catch(() => ({{}}));
+            throw new Error(extractUploadErrorMessage(errData, res.status));
+          }}
+          const blob = await res.blob();
+          let fileName = fallbackFilename || 'SoloLedger_export';
+          const disp = res.headers.get('Content-Disposition') || '';
+          const utf8Match = disp.match(/filename\\*=UTF-8''([^;]+)/i);
+          const plainMatch = disp.match(/filename="?([^";]+)"?/i);
+          if (utf8Match && utf8Match[1]) {{
+            try {{ fileName = decodeURIComponent(utf8Match[1]); }} catch (e) {{}}
+          }} else if (plainMatch && plainMatch[1]) {{
+            fileName = plainMatch[1];
+          }}
+          const blobUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = blobUrl;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          setTimeout(function() {{ URL.revokeObjectURL(blobUrl); }}, 5000);
+          return {{ fileName: fileName, sizeBytes: blob.size }};
+        }},
+        doneTitle: '✅ 파일 다운로드 완료',
+        doneSubtitle: '선택한 세무사 제출용 파일 다운로드가 완료되었습니다.',
+        buildSummary: function(info) {{
+          const kb = Math.max(1, Math.round(Number(info.sizeBytes || 0) / 1024));
+          return '저장 파일명: <strong>' + escapeUploadHtml(info.fileName) + '</strong>'
+            + ' (' + kb.toLocaleString('ko-KR') + ' KB)';
+        }},
+        onConfirm: null
+      }});
+    }}
+
+    function downloadTaxExportBtn(btn) {{
+      if (!btn) return;
+      downloadTaxExportFile(
+        btn.getAttribute('data-dl-url') || '',
+        btn.getAttribute('data-dl-name') || ''
+      );
+    }}
+
+    function renderTaxPackDownloadButtonsHtml(d) {{
+      const urls = (d && d.download_urls) || {{}};
+      const ym = escHtml(d.year_month || '');
+      const zipName = escHtml(d.zip_filename || ('SoloLedger_세무증빙_' + ym + '.zip'));
+      const csvName = escHtml(d.csv_filename || ('SoloLedger_기장원장_' + ym + '.csv'));
+      const exclName = escHtml(d.excluded_csv_filename || ('SoloLedger_경비제외_가지급금정산_' + ym + '.csv'));
+      let btns = '';
+      if (urls.zip) {{
+        btns += '<button type="button" style="background:#15803d; font-weight:700; padding:6px 12px;" '
+          + 'data-dl-url="' + escHtml(urls.zip) + '" data-dl-name="' + zipName + '" '
+          + 'onclick="downloadTaxExportBtn(this)">📦 세무증빙 ZIP 따로 다운로드</button>';
+      }}
+      if (urls.csv) {{
+        btns += '<button type="button" style="background:#0284c7; font-weight:700; padding:6px 12px;" '
+          + 'data-dl-url="' + escHtml(urls.csv) + '" data-dl-name="' + csvName + '" '
+          + 'onclick="downloadTaxExportBtn(this)">📊 기장원장 CSV 따로 다운로드</button>';
+      }}
+      if (urls.excluded_csv) {{
+        btns += '<button type="button" class="secondary" style="font-weight:700; padding:6px 12px;" '
+          + 'data-dl-url="' + escHtml(urls.excluded_csv) + '" data-dl-name="' + exclName + '" '
+          + 'onclick="downloadTaxExportBtn(this)">🚫 경비제외 CSV 따로 다운로드</button>';
+      }}
+      return btns;
+    }}
+
+    async function loadTaxExportHistory() {{
+      const tbody = document.getElementById('tax-export-history-tbody');
+      const filterEl = document.getElementById('tax-export-history-filter-ym');
+      const stEl = document.getElementById('tax-export-history-status');
+      if (!tbody) return;
+      const rawYm = filterEl ? String(filterEl.value || '').replace(/\\D/g, '') : '';
+      const q = (rawYm.length === 6) ? ('?year_month=' + encodeURIComponent(rawYm)) : '';
+      if (stEl) {{
+        stEl.style.color = '#1e40af';
+        stEl.textContent = '⏳ 생성 이력을 불러오는 중입니다...';
+      }}
+      try {{
+        const res = await fetch('/api/v1/exports/tax-pack/history' + q, {{ headers: API_HEADERS }});
+        const data = await res.json().catch(() => ({{}}));
+        if (!res.ok) {{
+          if (stEl) {{
+            stEl.style.color = '#b91c1c';
+            stEl.textContent = '❌ 이력 조회 실패: ' + extractUploadErrorMessage(data, res.status);
+          }}
+          return;
+        }}
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (stEl) {{
+          stEl.style.color = '#15803d';
+          stEl.textContent = '✅ 이력 조회 완료: [' + (data.company_name || ACTIVE_COMPANY_NAME)
+            + '] 총 ' + items.length + '건의 세무 패키지 생성 이력이 확인되었습니다.';
+        }}
+        if (items.length === 0) {{
+          tbody.innerHTML = '<tr><td colspan="8" class="empty">'
+            + '아직 생성된 세무사 제출용 패키지가 없습니다. '
+            + '위 [세무사 제출용 ZIP + CSV 생성 실행] 버튼을 눌러 생성해 보세요.'
+            + '</td></tr>';
+          return;
+        }}
+        let htmlRows = '';
+        items.forEach((it) => {{
+          const urls = it.download_urls || {{}};
+          const runTag = it.is_legacy
+            ? '<span class="badge warn">기존보관</span>'
+            : ('<strong>#' + Number(it.export_id) + '</strong>');
+          const cName = escHtml(it.company_name || ACTIVE_COMPANY_NAME);
+          const ym = escHtml(it.year_month || '');
+          const expCnt = Number(it.exported_count || 0).toLocaleString('ko-KR') + '건';
+          const excCnt = Number(it.excluded_count || 0) > 0
+            ? (' <span style="color:#64748b;">(제외 ' + Number(it.excluded_count) + '건)</span>')
+            : '';
+          const totAmt = Number(it.total_amount || 0).toLocaleString('ko-KR') + '원';
+          const vatAmt = Number(it.deductible_vat_amount || 0).toLocaleString('ko-KR') + '원';
+          const zipName = escHtml(it.zip_filename || ('SoloLedger_세무증빙_' + ym + '.zip'));
+          const csvName = escHtml(it.csv_filename || ('SoloLedger_기장원장_' + ym + '.csv'));
+          const exclName = escHtml(it.excluded_csv_filename || ('SoloLedger_경비제외_가지급금정산_' + ym + '.csv'));
+          let rowBtns = '';
+          if (urls.zip) {{
+            rowBtns += '<button type="button" style="background:#15803d; padding:4px 8px; font-size:11.5px; '
+              + 'margin-right:4px;" data-dl-url="' + escHtml(urls.zip) + '" '
+              + 'data-dl-name="' + zipName + '" onclick="downloadTaxExportBtn(this)">'
+              + '📦 ZIP 받기</button>';
+          }}
+          if (urls.csv) {{
+            rowBtns += '<button type="button" style="background:#0284c7; padding:4px 8px; font-size:11.5px; '
+              + 'margin-right:4px;" data-dl-url="' + escHtml(urls.csv) + '" '
+              + 'data-dl-name="' + csvName + '" onclick="downloadTaxExportBtn(this)">'
+              + '📊 CSV 받기</button>';
+          }}
+          if (urls.excluded_csv) {{
+            rowBtns += '<button type="button" class="secondary" style="padding:4px 8px; font-size:11.5px;" '
+              + 'data-dl-url="' + escHtml(urls.excluded_csv) + '" '
+              + 'data-dl-name="' + exclName + '" onclick="downloadTaxExportBtn(this)">'
+              + '🚫 제외CSV</button>';
+          }}
+          htmlRows += '<tr>'
+            + '<td class="nowrap">' + runTag + '</td>'
+            + '<td class="nowrap">' + escHtml(it.created_at || '-') + '</td>'
+            + '<td class="nowrap">' + cName + '</td>'
+            + '<td class="nowrap"><strong>' + ym + '</strong></td>'
+            + '<td class="num nowrap">' + expCnt + excCnt + '</td>'
+            + '<td class="num nowrap"><strong>' + totAmt + '</strong></td>'
+            + '<td class="num nowrap">' + vatAmt + '</td>'
+            + '<td class="nowrap">' + (rowBtns || '-') + '</td>'
+            + '</tr>';
+        }});
+        tbody.innerHTML = htmlRows;
+      }} catch (err) {{
+        if (stEl) {{
+          stEl.style.color = '#b91c1c';
+          stEl.textContent = '❌ 이력 조회 중 네트워크 오류: ' + err;
+        }}
+      }}
+    }}
+
+    async function executeTaxPackGeneration() {{
+      const ymEl = document.getElementById('tax-export-ym');
+      const forceChk = document.getElementById('tax-export-force-chk');
+      const auditChk = document.getElementById('tax-export-audit-chk');
+      const strictChk = document.getElementById('tax-export-strict-chk');
+      const liveSt = document.getElementById('tax-export-live-status');
+      const latestBox = document.getElementById('tax-export-latest-downloads');
+      const targetYm = ymEl ? String(ymEl.value || '').replace(/\\D/g, '') : '';
+      if (targetYm.length !== 6) {{
+        window.alert('귀속연월 6자리(예: 202611)를 정확히 입력해 주세요.');
+        if (ymEl) ymEl.focus();
+        return;
+      }}
+      if (ymEl) ymEl.value = targetYm;
+      const runPreAudit = !!(auditChk && auditChk.checked);
+      const strictAudit = !!(strictChk && strictChk.checked);
+      const forceReexport = !!(forceChk && forceChk.checked);
+
+      if (runPreAudit && !strictAudit) {{
         try {{
+          if (liveSt) {{
+            liveSt.style.color = '#1e40af';
+            liveSt.textContent = '⏳ 1/2단계: [' + targetYm + '] 사전 세무감사 점검 중...';
+          }}
           const auditRes = await fetch('/api/v1/audits/tax-pack/' + encodeURIComponent(targetYm), {{
             method: 'POST',
             headers: API_HEADERS,
-            body: JSON.stringify({{ include_exported: true }})
+            body: JSON.stringify({{ include_exported: forceReexport }})
           }});
           if (auditRes.ok) {{
             const auditData = await auditRes.json();
@@ -4216,11 +4875,13 @@ def render_dashboard_html(
               const proceed = window.confirm(
                 '사전 세무감사 결과 [' + targetYm + '] 미분류/증빙 누락 오류 '
                 + auditData.error_count + '건이 발견되었습니다.\\n'
-                + '확인: 무시하고 세무 패키지 생성 계속\\n'
+                + '확인: 무시하고 세무 패키지(ZIP+CSV) 생성 계속\\n'
                 + '취소: 세무감사·지식그래프 창에서 먼저 소명하기'
               );
               if (!proceed) {{
-                if (ymInput) ymInput.value = targetYm;
+                closeTaxExportModal();
+                const auditYmEl = document.getElementById('audit-year-month');
+                if (auditYmEl) auditYmEl.value = targetYm;
                 openGraphAuditModal();
                 await runPreExportTaxAudit();
                 return;
@@ -4229,20 +4890,100 @@ def render_dashboard_html(
           }}
         }} catch (e) {{}}
       }}
-      await fetch('/api/v1/exports/tax-pack', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{ year_month: targetYm || yearMonth, force_reexport: true, run_pre_audit: true }})
+
+      if (liveSt) {{
+        liveSt.style.color = '#1e40af';
+        liveSt.textContent = '⏳ 2/2단계: [' + ACTIVE_COMPANY_NAME + ' · ' + targetYm
+          + '] 세무사 제출용 ZIP + 기장원장 CSV 생성 및 이력 저장 중...';
+      }}
+
+      const data = await runTrackedAction({{
+        title: '⏳ 세무사 제출용 ZIP + CSV 패키지 생성 진행 중...',
+        stepLabel: ACTIVE_COMPANY_NAME + ' [' + targetYm + '] 세무증빙 ZIP · 기장원장 CSV 생성 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/exports/tax-pack', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              year_month: targetYm,
+              force_reexport: forceReexport,
+              run_pre_audit: runPreAudit,
+              strict_audit: strictAudit
+            }})
+          }});
+          const payload = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(payload, res.status));
+          }}
+          return payload;
+        }},
+        doneTitle: '✅ 세무사 제출용 ZIP + CSV 생성 완료',
+        doneSubtitle: '[' + ACTIVE_COMPANY_NAME + '] ' + targetYm
+          + ' 귀속분 세무 패키지가 생성되었습니다. 아래 버튼에서 각각 따로 다운로드할 수 있습니다.',
+        buildSummary: function(d) {{
+          return '회차: <strong>#' + Number(d.export_id || 1) + '</strong> · '
+            + '출고 전표: <strong>' + Number(d.exported_count || 0) + '건</strong>'
+            + (Number(d.excluded_count || 0) > 0
+                ? ' (경비제외 ' + Number(d.excluded_count) + '건 별도분리)' : '')
+            + '<br/>인정경비 합계: <strong>' + Number(d.total_amount || 0).toLocaleString('ko-KR')
+            + '원</strong> · 공제 부가세: <strong>'
+            + Number(d.deductible_vat_amount || 0).toLocaleString('ko-KR') + '원</strong>';
+        }},
+        buildExtraActions: function(d) {{
+          return renderTaxPackDownloadButtonsHtml(d);
+        }},
+        onConfirm: null
       }});
-      window.location.reload();
+
+      if (data) {{
+        if (liveSt) {{
+          liveSt.style.color = '#15803d';
+          liveSt.innerHTML = '✅ <strong>[' + escHtml(ACTIVE_COMPANY_NAME) + ' · ' + escHtml(targetYm)
+            + '] 세무사 제출용 패키지(#' + Number(data.export_id || 1) + ') 생성 완료!</strong> '
+            + '출고 ' + Number(data.exported_count || 0) + '건 · 합계 '
+            + Number(data.total_amount || 0).toLocaleString('ko-KR') + '원';
+        }}
+        if (latestBox) {{
+          latestBox.innerHTML = '<span style="font-size:12px; font-weight:800; color:#166534;">'
+            + '⬇️ 방금 생성한 파일 개별 다운로드:</span>' + renderTaxPackDownloadButtonsHtml(data);
+          latestBox.style.display = 'flex';
+        }}
+        await loadTaxExportHistory();
+      }} else if (liveSt) {{
+        liveSt.style.color = '#b91c1c';
+        liveSt.textContent = '❌ 세무 패키지 생성에 실패했습니다. 오류 메시지를 확인해 주세요.';
+      }}
     }}
+
+    async function exportTaxPack(yearMonth) {{
+      openTaxExportModal(yearMonth);
+      await executeTaxPackGeneration();
+    }}
+
     async function backupToNas() {{
-      await fetch('/api/v1/system/backup-nas', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{}})
+      await runTrackedAction({{
+        title: '⏳ NAS 백업 동기화 진행 중...',
+        stepLabel: ACTIVE_COMPANY_NAME + ' 원장 DB 및 증빙 아카이브 증분 백업 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/system/backup-nas', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{}})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ NAS 백업 동기화 완료',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장 및 증빙 파일 백업이 완료되었습니다.',
+        buildSummary: function(data) {{
+          return '백업 상태: <strong>' + escapeUploadHtml(data.status || 'completed') + '</strong>'
+            + (data.target_dir ? '<br/>대상 경로: <code>' + escapeUploadHtml(data.target_dir) + '</code>' : '');
+        }},
+        onConfirm: function() {{ window.location.reload(); }}
       }});
-      window.location.reload();
     }}
     function openCoupangModal() {{
       document.getElementById('coupang-modal-backdrop').classList.add('open');
@@ -4276,7 +5017,7 @@ def render_dashboard_html(
           st.textContent =
             `✅ 쿠팡 주문내역 ${{data.collected_orders_count || 0}}건 수집 · `
             + `카드전표 ${{data.matched_orders || 0}}건 매칭${{createdNote}} 및 전자 거래명세서 작성 완료!`;
-          setTimeout(() => {{ window.location.href = '/dashboard?year_month=ALL'; }}, 1200);
+          setTimeout(() => {{ window.location.href = DASHBOARD_BASE_PATH + '?year_month=ALL'; }}, 1200);
         }} else {{
           st.style.color = '#b91c1c';
           st.textContent = `⚠️ ${{data.message || '수집이 중단되었습니다.'}}`;
@@ -4307,7 +5048,7 @@ def render_dashboard_html(
           st.style.color = '#15803d';
           st.textContent = `✅ ${{data.message}}`;
           if (Number(data.matched_count || 0) > 0) {{
-            setTimeout(() => {{ window.location.href = '/dashboard?year_month=ALL'; }}, 1200);
+            setTimeout(() => {{ window.location.href = DASHBOARD_BASE_PATH + '?year_month=ALL'; }}, 1200);
           }}
         }} else {{
           st.style.color = '#b91c1c';
@@ -4337,7 +5078,7 @@ def render_dashboard_html(
         if (data.status === 'ingested') {{
           st.style.color = '#15803d';
           st.textContent = `✅ 백업 재매칭 완료! 카드전표 ${{data.matched_orders || 0}}건 반영 완료!`;
-          setTimeout(() => {{ window.location.href = '/dashboard?year_month=ALL'; }}, 1000);
+          setTimeout(() => {{ window.location.href = DASHBOARD_BASE_PATH + '?year_month=ALL'; }}, 1000);
         }} else {{
           st.style.color = '#b91c1c';
           st.textContent = `⚠️ ${{data.message || '백업 파일이 없습니다.'}}`;
@@ -4394,26 +5135,49 @@ def render_dashboard_html(
       }}
     }}
     async function copyCoupangExtractorScript() {{
-      const res = await fetch('/api/v1/scraper/coupang-script');
+      const st = document.getElementById('coupang-copy-status');
+      if (st) st.textContent = '⏳ 수집 스크립트를 클립보드에 복사하는 중...';
+      const res = await fetch('/api/v1/scraper/coupang-script', {{ headers: API_HEADERS }});
       const data = await res.json();
       await navigator.clipboard.writeText(data.script);
-      const st = document.getElementById('coupang-copy-status');
-      st.textContent =
-        '✅ 수집 스크립트 복사 완료! 쿠팡 주문목록 탭에서 F12 -> Console에 붙여넣고 Enter를 누르세요.';
+      if (st) {{
+        st.textContent =
+          '✅ 수집 스크립트 복사 완료! 쿠팡 주문목록 탭에서 F12 -> Console에 붙여넣고 Enter를 누르세요.';
+      }}
     }}
     async function submitCoupangPaste() {{
       const txt = (document.getElementById('coupang-paste-input').value || '').trim();
-      if (!txt) return;
-      await fetch('/api/v1/scraper/ingest', {{
-        method: 'POST',
-        headers: API_HEADERS,
-        body: JSON.stringify({{
-          portal: 'COUPANG',
-          raw_content: txt,
-          auto_generate_slips: true
-        }})
+      if (!txt) {{
+        window.alert('붙여넣을 쿠팡 주문 내역 텍스트를 먼저 입력해 주세요.');
+        return;
+      }}
+      await runTrackedAction({{
+        title: '⏳ 쿠팡 주문내역 붙여넣기 매칭 진행 중...',
+        stepLabel: '쿠팡 주문 파싱 및 카드전표 매칭·거래명세서 생성 중',
+        runFn: async function() {{
+          const res = await fetch('/api/v1/scraper/ingest', {{
+            method: 'POST',
+            headers: API_HEADERS,
+            body: JSON.stringify({{
+              portal: 'COUPANG',
+              raw_content: txt,
+              auto_generate_slips: true
+            }})
+          }});
+          const data = await res.json().catch(() => ({{}}));
+          if (!res.ok) {{
+            throw new Error(extractUploadErrorMessage(data, res.status));
+          }}
+          return data;
+        }},
+        doneTitle: '✅ 쿠팡 주문내역 반영 완료',
+        doneSubtitle: ACTIVE_COMPANY_NAME + ' 원장에 쿠팡 주문 매칭 결과가 반영되었습니다.',
+        buildSummary: function(data) {{
+          return '매칭된 주문: <strong>' + Number(data.matched_orders || 0) + '건</strong>'
+            + ' · 신규 전표: <strong>' + Number(data.created_orders || 0) + '건</strong>';
+        }},
+        onConfirm: function() {{ window.location.href = DASHBOARD_BASE_PATH + '?year_month=ALL'; }}
       }});
-      window.location.href = '/dashboard?year_month=ALL';
     }}
     const EMAIL_HOST_MAP = {{
       NAVER: {{ host: 'imap.naver.com', port: 993 }},
@@ -4713,7 +5477,7 @@ def render_dashboard_html(
       if (el) el.value = String(days);
     }}
     async function refreshEmailWatcherState() {{
-      const res = await fetch('/api/v1/scraper/email-config');
+      const res = await fetch('/api/v1/scraper/email-config', {{ headers: API_HEADERS }});
       if (!res.ok) return null;
       const cfg = await res.json();
       renderEmailAccountsList(cfg);
@@ -4745,6 +5509,11 @@ def render_dashboard_html(
       }}
     }}
     async function toggleEmailAccount(accountId, nextEnabled) {{
+      const st = document.getElementById('email-sync-status');
+      if (st) {{
+        st.style.color = '#1e40af';
+        st.textContent = '⏳ 이메일 계정 감시 상태를 변경하는 중입니다...';
+      }}
       const res = await fetch('/api/v1/scraper/email-accounts/' + encodeURIComponent(accountId), {{
         method: 'PATCH',
         headers: API_HEADERS,
@@ -4753,9 +5522,18 @@ def render_dashboard_html(
       if (res.ok) {{
         const cfg = await res.json();
         renderEmailAccountsList(cfg);
+        if (st) {{
+          st.style.color = '#15803d';
+          st.textContent = '✅ 이메일 계정 감시 상태(' + (nextEnabled ? '감시중 ON' : '일시정지 OFF') + ') 변경 완료!';
+        }}
       }}
     }}
     async function deleteEmailAccount(accountId) {{
+      const st = document.getElementById('email-sync-status');
+      if (st) {{
+        st.style.color = '#1e40af';
+        st.textContent = '⏳ 선택한 이메일 계정을 삭제하는 중입니다...';
+      }}
       const res = await fetch('/api/v1/scraper/email-accounts/' + encodeURIComponent(accountId), {{
         method: 'DELETE',
         headers: API_HEADERS
@@ -4763,10 +5541,18 @@ def render_dashboard_html(
       if (res.ok) {{
         const cfg = await res.json();
         renderEmailAccountsList(cfg);
+        if (st) {{
+          st.style.color = '#15803d';
+          st.textContent = '✅ 선택한 이메일 계정이 삭제되었습니다.';
+        }}
       }}
     }}
     async function saveGlobalEmailPollSettings() {{
       const st = document.getElementById('email-sync-status');
+      if (st) {{
+        st.style.color = '#1e40af';
+        st.textContent = '⏳ 자동 감지 주기 및 스캔 기간 설정을 저장하는 중입니다...';
+      }}
       const bodyObj = {{
         lookback_days: parseInt(document.getElementById('email-lookback-days').value || '365', 10),
         poll_interval_sec: parseInt(document.getElementById('email-poll-interval').value || '120', 10),
@@ -4780,6 +5566,9 @@ def render_dashboard_html(
       if (res.ok) {{
         st.style.color = '#15803d';
         st.textContent = '✅ 실시간 자동 감지 주기 및 스캔 기간 설정이 저장되었습니다.';
+      }} else if (st) {{
+        st.style.color = '#b91c1c';
+        st.textContent = '❌ 이메일 설정 저장 중 오류가 발생했습니다.';
       }}
     }}
     async function saveAndSyncEmailWatcher(syncNow) {{
@@ -5640,6 +6429,8 @@ def render_dashboard_html(
         closeEmailOrderModal();
         closeCorpCardModal();
         closeGraphAuditModal();
+        closeTaxExportModal();
+        closeCloudSyncModal();
       }}
     }});
 
@@ -5923,6 +6714,10 @@ def render_dashboard_html(
 
     async function saveCorpCardPolicySettings() {{
       const st = document.getElementById('corp-policy-status');
+      if (st) {{
+        st.style.color = '#1e40af';
+        st.textContent = '⏳ 카드 전용 수집 정책을 저장하는 중입니다...';
+      }}
       const bodyObj = {{
         corp_only_mode: document.getElementById('corp-only-mode-chk').checked,
         strict_registered_only: document.getElementById('corp-strict-registered-chk').checked,
@@ -5935,8 +6730,14 @@ def render_dashboard_html(
         body: JSON.stringify(bodyObj)
       }});
       if (res.ok) {{
-        st.textContent = '✅ 법인카드 전용 모드 정책이 저장되었습니다.';
+        if (st) {{
+          st.style.color = '#0f766e';
+          st.textContent = '✅ 카드 전용 모드 정책이 저장되었습니다.';
+        }}
         setTimeout(() => {{ window.location.reload(); }}, 700);
+      }} else if (st) {{
+        st.style.color = '#b91c1c';
+        st.textContent = '❌ 카드 정책 저장 중 오류가 발생했습니다.';
       }}
     }}
 
@@ -5947,12 +6748,16 @@ def render_dashboard_html(
       let label = (document.getElementById('corp-card-label').value || '').trim();
       if (!last4) {{
         st.style.color = '#b91c1c';
-        st.textContent = '⚠️ 법인카드 끝 4자리 번호를 입력해 주세요.';
+        st.textContent = '⚠️ 카드 끝 4자리 번호를 입력해 주세요.';
         return;
       }}
       if (!label) {{
         const prefix = CORP_ISSUER_PREFIX_MAP[iss] || '법인카드';
         label = `${{prefix}}(${{last4}})`;
+      }}
+      if (st) {{
+        st.style.color = '#1e40af';
+        st.textContent = '⏳ 카드 [' + label + '] 정보를 등록하는 중입니다...';
       }}
       const res = await fetch('/api/v1/system/corp-card-policy', {{
         method: 'POST',
@@ -5967,8 +6772,11 @@ def render_dashboard_html(
         document.getElementById('corp-card-last4').value = '';
         document.getElementById('corp-card-label').value = '';
         st.style.color = '#0f766e';
-        st.textContent = `✅ 법인카드 [${{label}}] 등록 완료!`;
+        st.textContent = `✅ 카드 [${{label}}] 등록 완료!`;
         await refreshCorpCardPolicyState();
+      }} else if (st) {{
+        st.style.color = '#b91c1c';
+        st.textContent = '❌ 카드 등록 중 오류가 발생했습니다.';
       }}
     }}
 
@@ -5980,12 +6788,21 @@ def render_dashboard_html(
     }}
 
     async function deleteRegisteredCorpCard(cardLast4) {{
+      const st = document.getElementById('corp-policy-status');
+      if (st) {{
+        st.style.color = '#1e40af';
+        st.textContent = '⏳ 등록 카드(' + cardLast4 + ')를 삭제하는 중입니다...';
+      }}
       const res = await fetch('/api/v1/system/corp-cards/' + encodeURIComponent(cardLast4), {{
         method: 'DELETE',
         headers: API_HEADERS
       }});
       if (res.ok) {{
         await refreshCorpCardPolicyState();
+        if (st) {{
+          st.style.color = '#0f766e';
+          st.textContent = '✅ 등록 카드(' + cardLast4 + ') 삭제 완료!';
+        }}
       }}
     }}
 
@@ -6413,30 +7230,30 @@ def render_dashboard_html(
         const ver = (data.local && data.local.version) ? data.local.version : '';
         badge.style.background = '#dcfce7';
         badge.style.color = '#166534';
-        badge.textContent = '☁️ 클라우드 운영 서버 (v' + ver + ')';
+        badge.textContent = '☁️ 클라우드 본프로그램 운영 중 (v' + ver + ')';
         return;
       }}
       if (!data.configured) {{
         badge.style.background = '#f1f5f9';
         badge.style.color = '#475569';
-        badge.textContent = '☁️ 클라우드 미연결';
+        badge.textContent = '🛠️ PC 디버깅 (클라우드 미연결)';
         return;
       }}
       if (!data.reachable) {{
         badge.style.background = '#fee2e2';
         badge.style.color = '#991b1b';
-        badge.textContent = '⚠️ 클라우드 응답 없음';
+        badge.textContent = '⚠️ 클라우드 본프로그램 응답 없음';
         return;
       }}
       if (data.in_sync) {{
         const cver = (data.cloud && data.cloud.version) ? data.cloud.version : '';
         badge.style.background = '#dcfce7';
         badge.style.color = '#166534';
-        badge.textContent = '☁️ PC·클라우드 일치 (v' + cver + ')';
+        badge.textContent = '🛠️ PC·클라우드 동기화 일치 (v' + cver + ')';
       }} else {{
         badge.style.background = '#fef3c7';
         badge.style.color = '#92400e';
-        badge.textContent = '⚠️ PC·클라우드 차이 감지 (동기화 필요)';
+        badge.textContent = '⚠️ 클라우드→PC 동기화 필요';
       }}
     }}
 
@@ -6444,8 +7261,11 @@ def render_dashboard_html(
       const banner = document.getElementById('cloud-sync-summary-banner');
       const tbody = document.getElementById('cloud-sync-compare-tbody');
       const openLink = document.getElementById('cloud-dashboard-open-link');
-      const pushBtn = document.getElementById('btn-cloud-push');
       const pullBtn = document.getElementById('btn-cloud-pull');
+      const scopeSel = document.getElementById('cloud-pull-scope');
+      if (banner) {{
+        banner.textContent = '⏳ 클라우드 본프로그램 및 PC 디버깅 상태를 조회하는 중입니다...';
+      }}
       try {{
         const res = await fetch('/api/v1/cloud/sync/status', {{ headers: API_HEADERS }});
         if (!res.ok) return;
@@ -6454,7 +7274,7 @@ def render_dashboard_html(
 
         if (openLink) {{
           if (d.cloud_url) {{
-            openLink.href = d.cloud_url + '/dashboard';
+            openLink.href = d.cloud_url + DASHBOARD_BASE_PATH;
             openLink.style.display = 'inline';
           }} else {{
             openLink.style.display = 'none';
@@ -6464,14 +7284,16 @@ def render_dashboard_html(
         const loc = d.local || {{}};
         const cld = d.cloud || {{}};
         if (d.mode === 'cloud_instance') {{
-          if (pushBtn) pushBtn.disabled = true;
           if (pullBtn) pullBtn.disabled = true;
+          if (scopeSel) scopeSel.disabled = true;
           if (banner) {{
             banner.style.background = '#f0fdf4';
             banner.style.borderColor = '#86efac';
-            banner.innerHTML = '<strong>☁️ 현재 접속 화면이 Cloud Run 클라우드 서버입니다.</strong> '
-              + '(버전: <code>v' + escHtml(loc.version || '-') + '</code> · 전표 '
-              + Number(loc.tx_count || 0).toLocaleString() + '건)';
+            banner.innerHTML = '<strong>☁️ 현재 접속 화면이 클라우드 본프로그램(Cloud Run)입니다.</strong> '
+              + '(사업자: <strong>' + escHtml(d.company_name || ACTIVE_COMPANY_NAME) + '</strong> · '
+              + '버전: <code>v' + escHtml(loc.version || '-') + '</code> · 전표 '
+              + Number(loc.tx_count || 0).toLocaleString() + '건 · '
+              + '<strong>PC 데이터 수신 차단됨</strong>)';
           }}
         }} else if (!d.configured || !d.reachable) {{
           if (banner) {{
@@ -6481,25 +7303,28 @@ def render_dashboard_html(
               + escHtml((d.diff_reasons || []).join(' / ') || '연결 불가');
           }}
         }} else if (d.in_sync) {{
+          if (pullBtn) pullBtn.disabled = false;
           if (banner) {{
             banner.style.background = '#f0fdf4';
             banner.style.borderColor = '#86efac';
-            banner.innerHTML = '<strong>✅ PC 버전과 클라우드 버전·원장 데이터가 모두 일치합니다.</strong> '
+            banner.innerHTML = '<strong>✅ PC 디버깅 원장과 클라우드 본프로그램('
+              + escHtml(d.company_name || ACTIVE_COMPANY_NAME) + ') 데이터가 일치합니다.</strong> '
               + '(<code>' + escHtml(d.cloud_url || '') + '</code>)';
           }}
         }} else {{
+          if (pullBtn) pullBtn.disabled = false;
           if (banner) {{
             banner.style.background = '#fffbeb';
             banner.style.borderColor = '#fcd34d';
             const reasons = Array.isArray(d.diff_reasons) ? d.diff_reasons : [];
-            banner.innerHTML = '<strong>⚠️ PC와 클라우드 간 차이가 감지되었습니다:</strong><br/>'
+            banner.innerHTML = '<strong>⚠️ 클라우드 본프로그램과 PC 디버깅 원장 간 차이가 감지되었습니다:</strong><br/>'
               + reasons.map((r) => '• ' + escHtml(r)).join('<br/>');
           }}
         }}
 
         if (tbody) {{
           const fmtAmt = (v) => (v === null || v === undefined)
-            ? '<span style="color:#94a3b8;">(구버전 API)</span>'
+            ? '<span style="color:#94a3b8;">-</span>'
             : (Number(v).toLocaleString() + '원');
           const fmtCnt = (v) => (v === null || v === undefined)
             ? '-'
@@ -6526,75 +7351,81 @@ def render_dashboard_html(
             + '<td>' + okTag(Boolean(d.in_sync)) + '</td></tr>';
         }}
       }} catch (err) {{
-        if (banner) banner.textContent = '상태 조회 오류: ' + err;
+        if (banner) banner.textContent = '❌ 상태 조회 오류: ' + err;
       }}
     }}
 
     async function pushLedgerToCloud() {{
-      const pushMsg = '현재 PC 원장(전표 및 법인카드·이메일 설정)을 '
-        + '클라우드(Cloud Run + GCS)에 즉시 반영하시겠습니까?';
-      if (!confirm(pushMsg)) return;
       const outEl = document.getElementById('cloud-sync-action-result');
-      const btn = document.getElementById('btn-cloud-push');
-      if (btn) btn.disabled = true;
-      if (outEl) outEl.innerHTML = '⏳ PC 원장 스냅샷을 클라우드 서버 및 GCS 백업에 전송 중입니다...';
-      try {{
-        const res = await fetch('/api/v1/cloud/sync/push', {{
-          method: 'POST',
-          headers: API_HEADERS,
-          body: JSON.stringify({{ sync_configs: true }})
-        }});
-        const d = await res.json();
-        if (!res.ok) {{
-          if (outEl) {{
-            outEl.innerHTML = '<span style="color:#b91c1c; font-weight:700;">❌ 동기화 실패: '
-              + escHtml(d.detail || res.statusText) + '</span>';
-          }}
-          return;
-        }}
-        const rfp = (d.cloud_response && d.cloud_response.fingerprint) || {{}};
-        if (outEl) {{
-          outEl.innerHTML = '<span style="color:#166534; font-weight:700;">✅ 클라우드 반영 완료!</span> '
-            + '(전송 크기: ' + Math.round(Number(d.bytes_sent || 0) / 1024) + ' KB · '
-            + '클라우드 전표: ' + Number(rfp.tx_count || 0).toLocaleString() + '건)';
-        }}
-        await loadCloudSyncStatus();
-      }} catch (err) {{
-        if (outEl) outEl.textContent = '요청 오류: ' + err;
-      }} finally {{
-        if (btn) btn.disabled = false;
+      const blockedMsg = '🔒 보안 정책: 클라우드 본프로그램은 PC 디버깅 데이터를 동기화(덮어쓰기) 받지 않습니다.';
+      if (outEl) {{
+        outEl.innerHTML = '<span style="color:#b91c1c; font-weight:700;">' + blockedMsg + '</span>';
       }}
+      window.alert(blockedMsg);
     }}
 
     async function pullLedgerFromCloud() {{
-      const pullMsg = '클라우드 원장을 현재 PC로 가져오시겠습니까? '
-        + '(기존 PC 원장은 archive/backups/ 폴더에 자동 백업됩니다)';
+      if (IS_CLOUD_MAIN_MODE) {{
+        window.alert('현재 접속 화면은 클라우드 본프로그램입니다. PC 디버깅 프로그램에서만 실행할 수 있습니다.');
+        return;
+      }}
+      const scopeSel = document.getElementById('cloud-pull-scope');
+      const cfgChk = document.getElementById('cloud-pull-configs-chk');
+      const scopeVal = scopeSel ? (scopeSel.value || 'all') : 'all';
+      const syncConfigs = cfgChk ? !!cfgChk.checked : true;
+      const scopeLabel = scopeVal === 'all'
+        ? '전체 사업자 (법인 디자인도하다 + 개인 이스케이프디)'
+        : (scopeVal === 'personal' ? '개인회사 이스케이프디' : '법인회사 디자인도하다');
+      const pullMsg = '클라우드 본프로그램에서 [' + scopeLabel + '] 원장을 '
+        + '현재 PC 디버깅 환경으로 동기화하시겠습니까?\\n'
+        + '(기존 PC 원장은 archive/backups/ 폴더에 안전 백업됩니다)';
       if (!confirm(pullMsg)) return;
       const outEl = document.getElementById('cloud-sync-action-result');
       const btn = document.getElementById('btn-cloud-pull');
       if (btn) btn.disabled = true;
-      if (outEl) outEl.innerHTML = '⏳ 로컬 안전 백업 생성 후 클라우드 원장을 가져오는 중입니다...';
+      if (outEl) {{
+        outEl.innerHTML = '⏳ 로컬 안전 백업 생성 후 클라우드 본프로그램([' + escHtml(scopeLabel)
+          + ']) 데이터를 PC로 동기화하는 중입니다...';
+      }}
       try {{
-        const res = await fetch('/api/v1/cloud/sync/pull', {{
-          method: 'POST',
-          headers: API_HEADERS,
-          body: JSON.stringify({{ sync_configs: true }})
+        const data = await runTrackedAction({{
+          title: '⏳ 클라우드 → PC 디버깅 원장 동기화 진행 중...',
+          stepLabel: scopeLabel + ' 스냅샷 수신 및 로컬 반영 중',
+          runFn: async function() {{
+            const res = await fetch('/api/v1/cloud/sync/pull', {{
+              method: 'POST',
+              headers: API_HEADERS,
+              body: JSON.stringify({{
+                sync_configs: syncConfigs,
+                company_scope: scopeVal
+              }})
+            }});
+            const payload = await res.json().catch(() => ({{}}));
+            if (!res.ok) {{
+              throw new Error(extractUploadErrorMessage(payload, res.status));
+            }}
+            return payload;
+          }},
+          doneTitle: '✅ 클라우드 → PC 동기화 완료',
+          doneSubtitle: '[' + scopeLabel + '] 클라우드 본프로그램 데이터가 PC 디버깅 원장에 반영되었습니다.',
+          buildSummary: function(d) {{
+            const synced = Array.isArray(d.synced_companies) ? d.synced_companies : [];
+            if (synced.length > 0) {{
+              return synced.map(function(c) {{
+                const fp = c.fingerprint || {{}};
+                return '• <strong>' + escapeUploadHtml(c.company_name || c.company_id) + '</strong>: 전표 <strong>'
+                  + Number(fp.tx_count || 0).toLocaleString('ko-KR') + '건</strong> ('
+                  + Math.max(1, Math.round(Number(c.bytes_received || 0) / 1024)) + ' KB)';
+              }}).join('<br/>');
+            }}
+            return '동기화 완료';
+          }},
+          onConfirm: function() {{ window.location.reload(); }}
         }});
-        const d = await res.json();
-        if (!res.ok) {{
-          if (outEl) {{
-            outEl.innerHTML = '<span style="color:#b91c1c; font-weight:700;">❌ 가져오기 실패: '
-              + escHtml(d.detail || res.statusText) + '</span>';
-          }}
-          return;
-        }}
-        if (outEl) {{
+        if (data && outEl) {{
           outEl.innerHTML = '<span style="color:#166534; font-weight:700;">'
-            + '✅ 클라우드 원장 가져오기 완료! 화면을 새로고침합니다...</span>';
+            + '✅ 클라우드 본프로그램 데이터 → PC 디버깅 원장 동기화가 완료되었습니다!</span>';
         }}
-        setTimeout(() => window.location.reload(), 800);
-      }} catch (err) {{
-        if (outEl) outEl.textContent = '요청 오류: ' + err;
       }} finally {{
         if (btn) btn.disabled = false;
       }}

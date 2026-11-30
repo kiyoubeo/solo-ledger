@@ -12,8 +12,10 @@ def test_db_path(tmp_path, monkeypatch):
     """Provide a temporary SQLite database and archive directory initialized with schema.sql."""
     db_file = tmp_path / "test_sololedger.db"
     archive_dir = tmp_path / "archive"
+    nas_dir = tmp_path / "nas"
     monkeypatch.setenv("SOLOLEDGER_DB_PATH", str(db_file))
     monkeypatch.setenv("SOLOLEDGER_ARCHIVE_DIR", str(archive_dir))
+    monkeypatch.setenv("SOLOLEDGER_NAS_DIR", str(nas_dir))
     monkeypatch.setenv("SOLOLEDGER_API_KEY", "test-secret-key")
     init_db(str(db_file))
     return str(db_file)

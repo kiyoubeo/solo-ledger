@@ -323,9 +323,12 @@ def run_desktop_app(
             with httpx.Client(follow_redirects=True, timeout=5.0, trust_env=False) as client:
                 health_resp = client.get(f"{local_base_url}/health")
                 dash_resp = client.get(start_url)
+            window_title = f"SoloLedger v{__version__} [PC 디버깅 모드 — 본프로그램: 클라우드]"
             summary: Dict[str, Any] = {
                 "status": "ok" if (health_resp.status_code == 200 and dash_resp.status_code == 200) else "error",
                 "mode": mode,
+                "runtime_role": settings.runtime_role,
+                "window_title": window_title,
                 "version": __version__,
                 "port": active_port,
                 "local_base_url": local_base_url,
@@ -350,7 +353,7 @@ def run_desktop_app(
         storage_dir.mkdir(parents=True, exist_ok=True)
         icon_path = resolve_app_icon_path()
 
-        window_title = f"SoloLedger v{__version__} — 법인 회계·세무증빙 원장"
+        window_title = f"SoloLedger v{__version__} [PC 디버깅 모드 — 본프로그램: 클라우드]"
         window = webview.create_window(
             title=window_title,
             url=start_url,

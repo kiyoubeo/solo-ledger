@@ -1,8 +1,9 @@
 """Development Plan & Architecture Spec Traceability Verifier for SoloLedger Harness."""
 
+import ast
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sololedger import __version__
 from sololedger.api import app
@@ -25,7 +26,15 @@ PHASE_TEST_MAPPING = {
     "Phase 8": ["tests/test_workflow_graph.py", "tests/test_graph_engineering.py"],
     "Phase 9": ["tests/test_cloud_storage.py"],
     "Phase 10": ["tests/test_bq_graph.py"],
+    "Phase 11": ["tests/test_phase11_verification.py"],
 }
+
+REQUIRED_CHECKLIST_SECTIONS = [
+    "1. 기능 검증 계획 및 체크리스트",
+    "2. 선택지(Option) 전수 테스트 매트릭스",
+    "3. 기존 기능 회귀 방지(Non-Regression) 대안책",
+    "4. 하네스 자동 검토 룰 명세",
+]
 
 REQUIRED_PLAN_SECTIONS = [
     "1. 개발 목표 및 핵심 원칙",
@@ -260,11 +269,122 @@ def bump_project_version(
     }
 
 
+def _collect_test_file_ast_info(test_path: Path) -> Tuple[Set[str], int]:
+    """Return (set of test function names, count of @pytest.mark.parametrize decorators)."""
+    if not test_path.exists():
+        return set(), 0
+    tree = ast.parse(test_path.read_text(encoding="utf-8"))
+    fn_names: Set[str] = set()
+    parametrize_count = 0
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+            "test_"
+        ):
+            fn_names.add(node.name)
+            for dec in node.decorator_list:
+                dec_src = ast.unparse(dec) if hasattr(ast, "unparse") else ""
+                if "parametrize" in dec_src:
+                    parametrize_count += 1
+    return fn_names, parametrize_count
+
+
+def verify_feature_verification_checklist(
+    repo_root: Optional[Path] = None,
+    checklist_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Audit docs/FEATURE_VERIFICATION_PLAN.md checklist completion, test AST links & option coverage."""
+    root = repo_root or PROJECT_ROOT
+    target = checklist_path or (root / "docs" / "FEATURE_VERIFICATION_PLAN.md")
+    errors: List[str] = []
+
+    if not target.exists():
+        return {
+            "passed": False,
+            "path": str(target),
+            "checked_count": 0,
+            "unchecked_count": 0,
+            "referenced_tests_count": 0,
+            "parametrized_test_count": 0,
+            "errors": [f"Missing feature verification checklist: {target}"],
+        }
+
+    text = target.read_text(encoding="utf-8")
+    for req_sec in REQUIRED_CHECKLIST_SECTIONS:
+        if req_sec not in text:
+            errors.append(
+                f"FEATURE_VERIFICATION_PLAN.md missing required section: '{req_sec}'"
+            )
+
+    checked_lines = re.findall(r"^\s*-\s*\[[xX]\]\s+(.+)$", text, flags=re.MULTILINE)
+    unchecked_lines = re.findall(r"^\s*-\s*\[\s\]\s+(.+)$", text, flags=re.MULTILINE)
+
+    if unchecked_lines:
+        errors.append(
+            f"FEATURE_VERIFICATION_PLAN.md has {len(unchecked_lines)} unchecked item(s): "
+            f"{unchecked_lines[0][:80]}"
+        )
+    if len(checked_lines) < 15:
+        errors.append(
+            f"FEATURE_VERIFICATION_PLAN.md requires at least 15 verified [x] items, "
+            f"found {len(checked_lines)}"
+        )
+
+    refs = re.findall(r"(tests/test_[A-Za-z0-9_]+\.py)::(test_[A-Za-z0-9_]+)", text)
+    if not refs:
+        errors.append(
+            "FEATURE_VERIFICATION_PLAN.md contains no 'tests/test_*.py::test_*' test links."
+        )
+
+    ast_cache: Dict[str, Tuple[Set[str], int]] = {}
+    for rel_file, fn_name in refs:
+        if rel_file not in ast_cache:
+            ast_cache[rel_file] = _collect_test_file_ast_info(root / rel_file)
+        fn_set, _ = ast_cache[rel_file]
+        if not (root / rel_file).exists():
+            errors.append(f"Checklist references missing test file: {rel_file}")
+        elif fn_name not in fn_set:
+            errors.append(f"Checklist references missing test function: {rel_file}::{fn_name}")
+
+    p11_rel = "tests/test_phase11_verification.py"
+    if p11_rel not in ast_cache:
+        ast_cache[p11_rel] = _collect_test_file_ast_info(root / p11_rel)
+    _, p11_param_cnt = ast_cache[p11_rel]
+    if p11_param_cnt < 1:
+        errors.append(
+            "Option-matrix verification requires at least 1 @pytest.mark.parametrize test "
+            "in tests/test_phase11_verification.py"
+        )
+
+    # Non-regression baseline guard: every phase test suite must exist and contain >= 1 test_*
+    for phase_label, suite_files in PHASE_TEST_MAPPING.items():
+        for suite_rel in suite_files:
+            if suite_rel not in ast_cache:
+                ast_cache[suite_rel] = _collect_test_file_ast_info(root / suite_rel)
+            suite_fns, _ = ast_cache[suite_rel]
+            if not suite_fns:
+                errors.append(
+                    f"[{phase_label} Regression Guard] Test suite '{suite_rel}' has 0 test functions"
+                )
+
+    return {
+        "passed": len(errors) == 0,
+        "path": str(target),
+        "checked_count": len(checked_lines),
+        "unchecked_count": len(unchecked_lines),
+        "referenced_tests_count": len(refs),
+        "parametrized_test_count": p11_param_cnt,
+        "errors": errors,
+    }
+
+
 def verify_plan_traceability(
-    repo_root: Optional[Path] = None, plan_path: Optional[Path] = None
+    repo_root: Optional[Path] = None,
+    plan_path: Optional[Path] = None,
+    checklist_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Verify that docs/DEVELOPMENT_PLAN.md is structurally valid and 100% consistent
-    with implemented modules, tests, FastAPI routes, and synchronized package versions.
+    with implemented modules, tests, FastAPI routes, synchronized package versions,
+    and docs/FEATURE_VERIFICATION_PLAN.md checklist rules.
     """
     root = repo_root or PROJECT_ROOT
     spec_path = root / "docs" / "ARCHITECTURE_SPEC.md"
@@ -349,6 +469,16 @@ def verify_plan_traceability(
             f"!= __init__.py '{active_version}'"
         )
 
+    # 5. Enforce Feature Verification Checklist & Option-Matrix Rule when Phase 11 is active
+    checklist_report: Optional[Dict[str, Any]] = None
+    if any(p["phase"] == "Phase 11" and p["is_completed"] for p in phases) or checklist_path is not None:
+        checklist_report = verify_feature_verification_checklist(
+            repo_root=root,
+            checklist_path=checklist_path,
+        )
+        if not checklist_report["passed"]:
+            errors.extend(checklist_report["errors"])
+
     return {
         "passed": len(errors) == 0,
         "package_version": active_version,
@@ -356,5 +486,6 @@ def verify_plan_traceability(
         "upcoming_phases": [p["phase"] for p in upcoming_phases],
         "next_phase": next_phase,
         "registered_routes_count": len(registered_routes),
+        "checklist_report": checklist_report,
         "errors": errors,
     }

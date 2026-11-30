@@ -1,9 +1,122 @@
-"""Configuration and namespace constants for SoloLedger."""
+"""Configuration, multi-company workspace isolation, and namespace constants for SoloLedger."""
 
+import contextvars
 import os
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Iterator, Optional
+
+COMPANY_IDS = ("corporate", "personal")
+
+COMPANY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "corporate": {
+        "company_id": "corporate",
+        "company_name": "디자인도하다",
+        "legal_name": "주식회사 디자인도하다",
+        "entity_type": "CORPORATE",
+        "entity_label": "법인회사",
+        "taxpayer_label": "법인사업자",
+        "card_label": "법인카드",
+        "expense_kpi_label": "법인 인정 경비",
+        "excluded_account_name": "경비제외(가지급금/사적사용)",
+        "excluded_kpi_title": "🚫 경비제외 · 가지급금 정산",
+        "excluded_kpi_sub": "세무사 기장원장 별도 분리 (법인 대표자 가지급금/가수금)",
+        "dashboard_path": "/dashboard/corporate",
+        "accent_color": "#1d4ed8",
+        "badge_bg": "#dbeafe",
+        "badge_fg": "#1e40af",
+        "banner_bg": "#eff6ff",
+        "banner_border": "#93c5fd",
+    },
+    "personal": {
+        "company_id": "personal",
+        "company_name": "이스케이프디",
+        "legal_name": "이스케이프디",
+        "entity_type": "PERSONAL",
+        "entity_label": "개인회사",
+        "taxpayer_label": "개인사업자",
+        "card_label": "사업용카드",
+        "expense_kpi_label": "개인사업 필요경비",
+        "excluded_account_name": "경비제외(가사경비/인출금)",
+        "excluded_kpi_title": "🚫 경비제외 · 가사경비 제외",
+        "excluded_kpi_sub": "세무사 기장원장 별도 분리 (개인사업자 가사경비/인출금)",
+        "dashboard_path": "/dashboard/personal",
+        "accent_color": "#0f766e",
+        "badge_bg": "#ccfbf1",
+        "badge_fg": "#115e59",
+        "banner_bg": "#f0fdfa",
+        "banner_border": "#5eead4",
+    },
+}
+
+_COMPANY_ALIAS_MAP: Dict[str, str] = {
+    "corporate": "corporate",
+    "corp": "corporate",
+    "designdohada": "corporate",
+    "디자인도하다": "corporate",
+    "주식회사디자인도하다": "corporate",
+    "personal": "personal",
+    "individual": "personal",
+    "indiv": "personal",
+    "sole": "personal",
+    "escaped": "personal",
+    "escape_d": "personal",
+    "이스케이프디": "personal",
+}
+
+_active_company_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "sololedger_active_company",
+    default="corporate",
+)
+
+
+def normalize_company_id(raw: Optional[str]) -> str:
+    """Normalize a company identifier ('corporate' for 디자인도하다, 'personal' for 이스케이프디)."""
+    if raw is None:
+        return "corporate"
+    cleaned = str(raw).strip()
+    if not cleaned:
+        return "corporate"
+    compact = cleaned.lower().replace(" ", "")
+    resolved = _COMPANY_ALIAS_MAP.get(compact) or _COMPANY_ALIAS_MAP.get(cleaned)
+    if resolved is None:
+        raise ValueError(
+            f"지원하지 않는 회사 구분입니다: '{raw}' (허용값: corporate [디자인도하다], personal [이스케이프디])"
+        )
+    return resolved
+
+
+def get_active_company_id() -> str:
+    """Return the active company_id in the current execution context (defaults to 'corporate')."""
+    return _active_company_var.get()
+
+
+def set_active_company_context(company_id: Optional[str]) -> contextvars.Token:
+    """Set the active company_id in contextvars and return reset token."""
+    return _active_company_var.set(normalize_company_id(company_id))
+
+
+def reset_active_company_context(token: contextvars.Token) -> None:
+    """Reset the active company_id contextvar using token."""
+    _active_company_var.reset(token)
+
+
+@contextmanager
+def company_scope(company_id: Optional[str]) -> Iterator[str]:
+    """Context manager to execute DB/storage/policy operations inside a specific company scope."""
+    resolved = normalize_company_id(company_id)
+    token = _active_company_var.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _active_company_var.reset(token)
+
+
+def get_company_profile(company_id: Optional[str] = None) -> Dict[str, Any]:
+    """Return metadata profile dictionary for the specified or active company."""
+    cid = normalize_company_id(company_id) if company_id is not None else get_active_company_id()
+    return dict(COMPANY_PROFILES[cid])
 
 
 def _resolve_bundle_root(
@@ -135,7 +248,14 @@ class Settings:
         return self.app_env.strip().lower() == "test"
 
     @property
-    def db_path(self) -> str:
+    def active_company_id(self) -> str:
+        return get_active_company_id()
+
+    @property
+    def active_company_profile(self) -> Dict[str, Any]:
+        return get_company_profile(self.active_company_id)
+
+    def _base_corporate_db_path(self) -> str:
         custom = os.getenv("SOLOLEDGER_DB_PATH")
         if custom:
             raw = custom.strip()
@@ -145,6 +265,29 @@ class Settings:
             return str(p if p.is_absolute() else (PROJECT_ROOT / p))
         default_name = "sololedger_test.db" if self.is_test_mode else "sololedger_prod.db"
         return str(PROJECT_ROOT / default_name)
+
+    def db_path_for(self, company_id: Optional[str] = None) -> str:
+        cid = normalize_company_id(company_id) if company_id is not None else self.active_company_id
+        base_str = self._base_corporate_db_path()
+        if cid == "corporate":
+            return base_str
+        explicit_pers = os.getenv("SOLOLEDGER_PERSONAL_DB_PATH", "").strip()
+        if explicit_pers:
+            if explicit_pers == ":memory:" or explicit_pers.startswith("file:"):
+                return explicit_pers
+            pp = Path(explicit_pers)
+            return str(pp if pp.is_absolute() else (PROJECT_ROOT / pp))
+        if base_str == ":memory:" or base_str.startswith("file:"):
+            return base_str
+        base_p = Path(base_str)
+        if base_p.name == "sololedger_prod.db":
+            return str(base_p.with_name("sololedger_personal.db"))
+        suffix = base_p.suffix or ".db"
+        return str(base_p.with_name(f"{base_p.stem}_personal{suffix}"))
+
+    @property
+    def db_path(self) -> str:
+        return self.db_path_for(self.active_company_id)
 
     @property
     def api_key(self) -> str:
@@ -183,8 +326,7 @@ class Settings:
     def nts_cache_ttl_days(self) -> int:
         return int(os.getenv("NTS_CACHE_TTL_DAYS", "30"))
 
-    @property
-    def archive_dir(self) -> Path:
+    def _base_corporate_archive_dir(self) -> Path:
         custom = os.getenv("SOLOLEDGER_ARCHIVE_DIR")
         if custom:
             p = Path(custom)
@@ -192,12 +334,28 @@ class Settings:
         folder = "archive_test" if self.is_test_mode else "archive"
         return PROJECT_ROOT / folder
 
+    def archive_dir_for(self, company_id: Optional[str] = None) -> Path:
+        cid = normalize_company_id(company_id) if company_id is not None else self.active_company_id
+        base_dir = self._base_corporate_archive_dir()
+        if cid == "corporate":
+            return base_dir
+        explicit_pers = os.getenv("SOLOLEDGER_PERSONAL_ARCHIVE_DIR", "").strip()
+        if explicit_pers:
+            pp = Path(explicit_pers)
+            return pp if pp.is_absolute() else (PROJECT_ROOT / pp)
+        return base_dir.parent / f"{base_dir.name}_personal"
+
     @property
-    def nas_backup_dir(self) -> Path:
+    def archive_dir(self) -> Path:
+        return self.archive_dir_for(self.active_company_id)
+
+    def _base_corporate_nas_dir(self) -> Path:
         custom = os.getenv("SOLOLEDGER_NAS_DIR")
         if custom:
             return Path(custom)
         folder = "SoloLedger_Test" if self.is_test_mode else "SoloLedger"
+        if self.cloud_mode or not Path("Z:\\").exists():
+            return Path(rf"Z:\{folder}")
         for candidate in (
             Path(r"Z:\HDD1\Data"),
             Path(r"Z:\HDD1\Home.ybkim"),
@@ -206,6 +364,17 @@ class Settings:
             if candidate.exists():
                 return candidate / folder
         return Path(rf"Z:\{folder}")
+
+    def nas_backup_dir_for(self, company_id: Optional[str] = None) -> Path:
+        cid = normalize_company_id(company_id) if company_id is not None else self.active_company_id
+        base_nas = self._base_corporate_nas_dir()
+        if cid == "corporate":
+            return base_nas
+        return base_nas / "personal_escaped"
+
+    @property
+    def nas_backup_dir(self) -> Path:
+        return self.nas_backup_dir_for(self.active_company_id)
 
     @property
     def gemini_api_key(self) -> str:
@@ -226,6 +395,16 @@ class Settings:
         return bool(os.getenv("K_SERVICE", "").strip())
 
     @property
+    def runtime_role(self) -> str:
+        """Return 'cloud_main' when running on Cloud Run main hub, else 'pc_debug'."""
+        return "cloud_main" if self.cloud_mode else "pc_debug"
+
+    @property
+    def allow_pc_to_cloud_push(self) -> bool:
+        """Cloud main hub never accepts PC data overwrite; one-way Cloud -> PC sync only."""
+        return False
+
+    @property
     def cloud_url(self) -> str:
         return os.getenv("SOLOLEDGER_CLOUD_URL", "").strip().rstrip("/")
 
@@ -233,9 +412,16 @@ class Settings:
     def gcs_bucket(self) -> str:
         return os.getenv("SOLOLEDGER_GCS_BUCKET", "").strip()
 
+    def gcs_prefix_for(self, company_id: Optional[str] = None) -> str:
+        cid = normalize_company_id(company_id) if company_id is not None else self.active_company_id
+        base_prefix = os.getenv("SOLOLEDGER_GCS_PREFIX", "sololedger").strip().strip("/")
+        if cid == "corporate":
+            return base_prefix
+        return f"{base_prefix}/personal" if base_prefix else "personal"
+
     @property
     def gcs_prefix(self) -> str:
-        return os.getenv("SOLOLEDGER_GCS_PREFIX", "sololedger").strip().strip("/")
+        return self.gcs_prefix_for(self.active_company_id)
 
     @property
     def gcs_access_token(self) -> str:

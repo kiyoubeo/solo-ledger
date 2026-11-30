@@ -2,15 +2,15 @@
 
 ## 1. 프로젝트 정체성 및 네임스페이스 기준
 
-- **프로젝트명**: `SoloLedger` (1인 법인 전용 회계·경비 원장 및 세무증빙 자동화 시스템)
+- **프로젝트명**: `SoloLedger` (법인 **'디자인도하다'** 및 개인 **'이스케이프디'** 전용 회계·경비 원장 및 세무증빙 자동화 시스템)
 - **Git 원격 저장소**: `https://github.com/kiyoubeo/solo-ledger.git` (`main` 브랜치)
-- **설계 기준 문서**: [docs/ARCHITECTURE_SPEC.md](./docs/ARCHITECTURE_SPEC.md) (원본: `https://share.gemini.google/M28P4cajbzfH`)
+- **설계 기준 문서**: [docs/ARCHITECTURE_SPEC.md](./docs/ARCHITECTURE_SPEC.md) · [docs/FEATURE_VERIFICATION_PLAN.md](./docs/FEATURE_VERIFICATION_PLAN.md)
 - **표준 식별자**:
   - Python 패키지: `sololedger` (`src/sololedger/`)
-  - 기본 SQLite DB: `sololedger_prod.db` (`SOLOLEDGER_DB_PATH`)
-  - 인증 헤더 / 환경변수: `SOLOLEDGER_API_KEY` (또는 `X-API-Key`)
+  - 기본 SQLite DB: 법인('디자인도하다') `sololedger_prod.db` (`SOLOLEDGER_DB_PATH`), 개인('이스케이프디') `sololedger_personal.db`
+  - 인증 헤더 / 환경변수: `SOLOLEDGER_API_KEY` (또는 `X-API-Key`), 회사 컨텍스트 `X-SoloLedger-Company` (`corporate` / `personal`)
   - 텔레그램 봇: `법인전표봇 (@SoloLedgerBot)`
-  - 배포 실행 프로그램: `dist/SoloLedger-v<버전>-win64.zip` (`dist/SoloLedger-win64-latest.zip`, `dist/SoloLedger.exe`, `SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`), 모바일 `dist/SoloLedger-mobile.apk`
+  - 운영 아키텍처: **본프로그램은 클라우드(`Cloud Run`)에서 단독 운영**, PC 배포본(`dist/SoloLedger-v<버전>-win64.zip`, `dist/SoloLedger-win64-latest.zip`, `dist/SoloLedger.exe`, `SoloLedger.lnk` / 바탕화면 `SoloLedger.lnk`)은 **디버깅 및 클라우드→PC 단방향 동기화 전용**으로 운영(클라우드에서 PC 데이터 수신 차단), 모바일 `dist/SoloLedger-mobile.apk`
 
 ---
 
@@ -69,3 +69,10 @@
   - 사용자의 명시적 승인 및 사전 백업(`backup-nas` 또는 스냅샷 복사) 없이 루트 운영 자산(`sololedger_prod.db`, `archive/`, `.env`, `company/`)을 삭제, 초기화(`reset-test`), 덮어쓰기, 임의 변조하는 행위를 엄격히 금지합니다.
   - 모든 `pytest` 테스트는 격리된 임시 경로(`tests/conftest.py`)에서만 실행되어야 하며, `dist/` 및 `build/` 내부에 `.db`, `.db-wal`, `.db-shm`, `.env` 파일을 생성·방치해서는 안 됩니다.
 - **배포 상태 점검**: 작업 전후 `powershell -ExecutionPolicy Bypass -File scripts/harness.ps1 deploy-status`로 배포 바이너리 최신성(`FRESH`/`STALE`), `dist/` 격리 상태, 실행 프로세스를 점검합니다(상세 정책: [.agents/rules/deployment-policy.md](./.agents/rules/deployment-policy.md)).
+
+### 수칙 5: 기능 검증 계획·체크리스트 만족 감사, 모든 선택지 전수 테스트 및 비회귀 보장 (`FEATURE_VERIFICATION_PLAN.md`)
+- **기능 검증 계획서 및 체크리스트 의무화**: 모든 신규·수정 기능은 반드시 [docs/FEATURE_VERIFICATION_PLAN.md](./docs/FEATURE_VERIFICATION_PLAN.md)에 검증 계획과 체크리스트(`[x]`)를 수립하고, 각 항목을 실제 `tests/test_*.py::test_*` 함수에 1:1 매핑해야 합니다(`plan_verifier.py`가 미체크 항목 및 누락 테스트를 자동 차단).
+- **모든 선택지(Option) 전수 테스트**: 드롭다운·파라미터·모드 등 선택지가 여러 개인 기능(예: 법인 `'디자인도하다'` vs 개인 `'이스케이프디'`, 세무팩 `ZIP` vs `CSV` vs `경비제외 CSV` vs `이력 재다운로드`, 동기화 범위 `all`/`corporate`/`personal`, 감사·기간 필터 옵션 등)은 `@pytest.mark.parametrize` 등을 통해 **모든 선택지를 빠짐없이 테스트**하여 오류 없음을 확인해야 합니다.
+- **전 기능 진행사항 및 완료 메시지 표시**: 대시보드·UI의 모든 실행 기능은 실행 즉시 진행 상태(스피너·진행률·단계 메시지)와 완료 후 결과 요약 메시지(성공/실패 사유 및 후속 다운로드 액션)를 사용자에게 명확히 표시해야 합니다.
+- **클라우드 본프로그램 보호 및 단방향 동기화 강제**: 클라우드(`SOLOLEDGER_CLOUD_MODE=true`)는 본프로그램이므로 PC 데이터를 동기화(덮어쓰기) 받지 않도록 차단(`403 Forbidden`)하며, PC 디버깅 버전에서만 클라우드 데이터를 가져오는(`Cloud → PC`) 단방향 동기화만 허용합니다(`deploy_cloudrun.ps1` 실행 시에도 로컬 DB로 클라우드 원장을 덮어쓰지 않음).
+- **신규 기능 추가 시 기존 기능 회귀 방지 대안책 적용**: 기본 컨텍스트 하위 호환(`corporate` 기본값), 코어 5대 테이블 무변형 가산 확장, 기존 UI DOM 계약 보존, 그리고 Phase 1~11 전체 회귀 테스트 전수 통과를 확인한 뒤에만 배포·푸시합니다.

@@ -99,12 +99,19 @@ $pyiArgs = @(
     $EntryScript
 )
 
-& $PyInstallerExe @pyiArgs
-if ($LASTEXITCODE -ne 0) {
+$prevPyiErr = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $PyInstallerExe @pyiArgs 2>&1 | ForEach-Object { "$_" }
+    $pyiExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevPyiErr
+}
+if ($pyiExitCode -ne 0) {
     foreach ($tmpD in @($StagingDistDir, $WorkPyiDir, $SpecPyiDir)) {
         Remove-Item -LiteralPath $tmpD -Recurse -Force -ErrorAction SilentlyContinue
     }
-    throw "PyInstaller build failed with exit code $LASTEXITCODE."
+    throw "PyInstaller build failed with exit code $pyiExitCode."
 }
 
 $StagingExePath = if ($Mode -eq "onefile") {

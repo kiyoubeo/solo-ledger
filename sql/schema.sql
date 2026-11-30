@@ -93,6 +93,34 @@ CREATE TABLE IF NOT EXISTS workflow_checkpoints (
 
 CREATE INDEX IF NOT EXISTS idx_wf_ckpt_tx_status ON workflow_checkpoints(tx_id, status);
 
+-- 6. Tax Accountant Submission Package Export History Table (Re-download & Audit Trail)
+CREATE TABLE IF NOT EXISTS tax_export_history (
+    export_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    year_month CHAR(6) NOT NULL,
+    company_id VARCHAR(20) NOT NULL DEFAULT 'corporate',
+    company_name VARCHAR(100) NOT NULL DEFAULT '디자인도하다',
+    exported_count INTEGER NOT NULL DEFAULT 0,
+    excluded_count INTEGER NOT NULL DEFAULT 0,
+    bundled_receipts_count INTEGER NOT NULL DEFAULT 0,
+    total_supply_value INTEGER NOT NULL DEFAULT 0,
+    total_vat_amount INTEGER NOT NULL DEFAULT 0,
+    total_amount INTEGER NOT NULL DEFAULT 0,
+    deductible_vat_amount INTEGER NOT NULL DEFAULT 0,
+    excluded_amount INTEGER NOT NULL DEFAULT 0,
+    csv_filename VARCHAR(255) NOT NULL,
+    zip_filename VARCHAR(255) NOT NULL,
+    excluded_csv_filename VARCHAR(255),
+    history_csv_key VARCHAR(255) NOT NULL,
+    history_zip_key VARCHAR(255) NOT NULL,
+    history_excluded_csv_key VARCHAR(255),
+    zip_size_bytes INTEGER NOT NULL DEFAULT 0,
+    csv_size_bytes INTEGER NOT NULL DEFAULT 0,
+    excluded_csv_size_bytes INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_export_hist_ym ON tax_export_history(year_month, export_id DESC);
+
 -- Initial Seed Data for 1-Person Corporation Tax Rules (Firefly III-style expanded ruleset)
 DELETE FROM tax_classification_rules
 WHERE priority IN (10, 20, 25, 30, 35, 38, 40);

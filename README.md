@@ -57,7 +57,8 @@ SoloLedger/
 ├── docs/
 │   ├── ARCHITECTURE_SPEC.md    # 전체 시스템 아키텍처 및 도메인 설계 명세서
 │   ├── CLOUD_AND_GRAPH_PLAN.md # 그래프 엔지니어링 및 Google Cloud 하이브리드 전환 설계서
-│   ├── DEVELOPMENT_PLAN.md     # 단계별(Phase 1~10) 마스터 개발 계획서
+│   ├── DEVELOPMENT_PLAN.md     # 단계별(Phase 1~11) 마스터 개발 계획서
+│   ├── FEATURE_VERIFICATION_PLAN.md # 기능 검증 계획서 · 체크리스트 · 선택지 전수 테스트 및 무회귀 명세
 │   ├── USER_MANUAL.md          # SoloLedger 사용자 사용 매뉴얼 가이드 (Markdown)
 │   ├── USER_MANUAL.html        # SoloLedger 사용자 사용 매뉴얼 가이드 (웹 브라우저용 HTML)
 │   └── SERVER_SETUP_GUIDE.md   # 중고 노트북 / 미니 PC 24시간 무인 서버 구축 가이드
@@ -97,15 +98,15 @@ SoloLedger/
 
 ---
 
-## 5. Google Cloud Run 원클릭 배포 (`scripts/deploy_cloudrun.ps1`)
+## 5. 클라우드 본프로그램 운영 & PC 디버깅 단방향 동기화 · 멀티 사업자 관리 (v1.6.0)
 
-Google Cloud 무료 티어(`Cloud Run` `max-instances=1` + `Cloud Storage` + `Secret Manager` + `Cloud Scheduler`) 기반 상시 HTTPS 허브로 배포할 수 있습니다.
-
-- **최초 배포 (로컬 원장·증빙 초기 동기화 + 운영 보안 키 자동 발급)**:
+- **클라우드 본프로그램(`Cloud Run` + `GCS`)**: 상시 운영 본프로그램은 클라우드에서 동작하며, PC 데이터가 클라우드 운영 원장을 덮어쓰지 못하도록 `PC → Cloud` 푸시(`apply-snapshot`, `push`, `-SeedFromLocal`)가 원천 차단됩니다.
   ```powershell
-  powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1 -RotateDevSecrets -SeedFromLocal
-  ```
-- **코드 수정 후 재배포**:
-  ```powershell
+  # 코드 업데이트 후 클라우드 본프로그램 재배포 (클라우드 운영 원장 자동 보존)
   powershell -ExecutionPolicy Bypass -File scripts/deploy_cloudrun.ps1
   ```
+- **PC 디버깅 전용 모드(`SoloLedger.exe`)**: PC에서는 클라우드 본프로그램 데이터를 가져와 점검하는 단방향 동기화(`Cloud → PC`, 전체 사업자 / 법인 디자인도하다 / 개인 이스케이프디 범위 선택)만 지원합니다.
+- **법인회사(`디자인도하다`) & 개인회사(`이스케이프디`) 분리 페이지**:
+  - 법인회사 **디자인도하다**: `/dashboard/corporate` (또는 `/corporate`, 기본 `/dashboard`)
+  - 개인회사 **이스케이프디**: `/dashboard/personal` (또는 `/personal`, `?company=personal`)
+- **세무사 제출용 ZIP · CSV 개별 다운로드 및 생성 이력 재다운로드**: 패키지 생성 직후는 물론 과거 생성 회차(`tax_export_history`)에서도 세무증빙 ZIP과 기장원장 CSV(및 경비제외 CSV)를 각각 따로 다시 다운로드할 수 있습니다.

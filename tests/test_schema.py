@@ -13,6 +13,7 @@ def test_core_tables_exist(db_conn):
         "receipt_ocr_metadata",
         "tax_classification_rules",
         "workflow_checkpoints",
+        "tax_export_history",
     }
 
 
