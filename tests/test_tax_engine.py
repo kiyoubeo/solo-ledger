@@ -2,12 +2,20 @@
 
 import pytest
 
-from sololedger.dashboard import reapply_tax_rules_to_ledger
+from sololedger.config import company_scope
+from sololedger.dashboard import (
+    auto_exclude_medical_pharmacy_transactions,
+    reapply_tax_rules_to_ledger,
+)
+from sololedger.exporters import generate_tax_accountant_pack
+from sololedger.models import ReconcileItem
+from sololedger.reconciler import reconcile_single_item
 from sololedger.scraper_service import generate_electronic_statement_for_tx
 from sololedger.tax_engine import (
     calculate_supply_and_vat,
     evaluate_tax_rules,
     generate_default_memo,
+    is_medical_or_pharmacy_merchant,
     is_uncertain_item_merchant,
 )
 
@@ -704,6 +712,176 @@ def test_frequent_fnb_merchants_and_tenant_guards_parametrized(
         assert after["counterparty_info"] == "현장 시공·디자인 업무 식대 및 복리후생"
     else:
         assert after["counterparty_info"] is None
+
+
+@pytest.mark.parametrize("company_id", ["corporate", "personal"])
+@pytest.mark.parametrize(
+    ("merchant_name", "expected_code", "expected_medical"),
+    [
+        # Pharmacies -> 900 경비제외
+        ("사랑손약국", "900", True),
+        ("늘봄약국", "900", True),
+        ("온누리365약국", "900", True),
+        ("온정한약국", "900", True),
+        # Hospitals, medical centers, public health & postnatal care -> 900 경비제외
+        ("부산성소병원", "900", True),
+        ("서울대학교병원", "900", True),
+        ("서울의료원", "900", True),
+        ("자생한방병원", "900", True),
+        ("24시동물병원", "900", True),
+        ("강남구보건소", "900", True),
+        ("연세산후조리원", "900", True),
+        ("한국건강검진센터", "900", True),
+        # Clinics, specialties & 10-char truncated card merchant names -> 900 경비제외
+        ("비에스정형외과의원", "900", True),
+        ("대통한의원", "900", True),
+        ("서울바른안과", "900", True),
+        ("중곡연세이비인후과의", "900", True),
+        ("서울마취통증의학과의", "900", True),
+        ("바른이치과", "900", True),
+        ("속편한내과", "900", True),
+        ("고운세상피부과", "900", True),
+        ("소망소아청소년과", "900", True),
+        ("미래산부인과", "900", True),
+        ("연세정신건강의학과", "900", True),
+        # Hospital F&B / bakery / convenience store tenants MUST stay 811 복리후생비
+        ("뚜레쥬르 건국대병원", "811", False),
+        ("스타벅스 서울대병원점", "811", False),
+        ("GS25 삼성서울병원점", "811", False),
+        ("파리바게뜨 아산병원점", "811", False),
+        # Hospital parking lots MUST stay 822 차량유지비
+        ("건국대병원 주차장", "822", False),
+        ("아마노코리아 서울대병원", "822", False),
+        # Lookalike / boundary guards MUST stay 999 미분류
+        ("국내과일 직판장", "999", False),
+        ("멸치과자 공방", "999", False),
+        ("평안과자점", "999", False),
+        ("서울성모병원장례식장", "999", False),
+        ("씨제이올리브영 강남점", "999", False),
+    ],
+)
+def test_medical_pharmacy_auto_exclusion_and_hospital_tenant_guards_parametrized(
+    db_conn,
+    company_id,
+    merchant_name,
+    expected_code,
+    expected_medical,
+):
+    """[CHK-TAX-02] Verify pharmacy & hospital auto-exclusion (900) and tenant/boundary guards."""
+    cur = db_conn.cursor()
+    with company_scope(company_id):
+        assert is_medical_or_pharmacy_merchant(merchant_name) is expected_medical
+        res = evaluate_tax_rules(cur, merchant_name)
+        assert res["account_code"] == expected_code
+
+        if expected_code == "900":
+            assert res["account_name"] == "경비제외"
+            assert res["vat_deduction_type"] == "NON_DEDUCTIBLE"
+            assert res["non_deduct_reason"] == "PERSONAL_USE"
+            assert res["is_vehicle_expense"] is False
+            assert res["require_memo_prompt"] is False
+
+        cur.execute(
+            """
+            INSERT INTO card_transactions (
+                card_last4, approval_no, transacted_at, raw_merchant_name,
+                total_amount, supply_value, vat_amount, account_code, account_name,
+                vat_deduction_type, reconcile_status
+            ) VALUES (
+                '2949', '90010001', '2026-11-24 12:00:00', ?,
+                10900, 9909, 991, '999', '미분류', 'PENDING', 'HOMETAX_VERIFIED'
+            )
+            """,
+            (merchant_name,),
+        )
+        tx_id = int(cur.lastrowid)
+        reapply_tax_rules_to_ledger(cur)
+        after = dict(
+            cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_id,)).fetchone()
+        )
+        assert after["account_code"] == expected_code
+        if expected_code == "900":
+            assert after["vat_deduction_type"] == "NON_DEDUCTIBLE"
+            assert after["non_deduct_reason"] == "PERSONAL_USE"
+            assert "사적사용" in (after["counterparty_info"] or "")
+
+
+def test_medical_exempt_hometax_reconcile_startup_exclusion_and_tax_pack(db_conn, tmp_path):
+    """Verify EXEMPT hospital reconcile, Hometax industry fallback, startup auto-exclude & tax pack."""
+    cur = db_conn.cursor()
+
+    # 1. EXEMPT hospital imported via Hometax reconcile -> 900 NON_DEDUCTIBLE PERSONAL_USE with 0 VAT
+    rec_hosp = reconcile_single_item(
+        cur,
+        ReconcileItem(
+            card_last4="2949",
+            approval_no="H10001",
+            transacted_at="2026-09-21 10:33:00",
+            merchant_name="부산성소병원",
+            biz_reg_no="6058201235",
+            total_amount=5_000,
+            supply_value=5_000,
+            vat_amount=0,
+            tax_type_code="EXEMPT",
+            biz_category="보건업",
+            biz_item="종합병원",
+        ),
+    )
+    hosp_row = dict(
+        cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (rec_hosp["tx_id"],)).fetchone()
+    )
+    assert hosp_row["account_code"] == "900"
+    assert hosp_row["vat_deduction_type"] == "NON_DEDUCTIBLE"
+    assert hosp_row["non_deduct_reason"] == "PERSONAL_USE"
+    assert hosp_row["supply_value"] == 5_000
+    assert hosp_row["vat_amount"] == 0
+
+    # 2. Obscure merchant name with Hometax 업태/종목 '소매업 / 약국' -> 900 경비제외
+    rec_pharm_ind = reconcile_single_item(
+        cur,
+        ReconcileItem(
+            card_last4="2949",
+            approval_no="P10002",
+            transacted_at="2026-09-15 13:29:00",
+            merchant_name="메디팜온누리",
+            total_amount=11_000,
+            biz_category="소매업",
+            biz_item="약국",
+        ),
+    )
+    pharm_row = dict(
+        cur.execute(
+            "SELECT * FROM card_transactions WHERE tx_id = ?", (rec_pharm_ind["tx_id"],)
+        ).fetchone()
+    )
+    assert pharm_row["account_code"] == "900"
+    assert pharm_row["non_deduct_reason"] == "PERSONAL_USE"
+
+    # 3. Legacy 999 pharmacy/clinic rows + bakery tenant in hospital -> startup helper upgrades only medical
+    cur.execute(
+        """
+        INSERT INTO card_transactions (
+            card_last4, approval_no, transacted_at, raw_merchant_name,
+            total_amount, supply_value, vat_amount, account_code, account_name,
+            vat_deduction_type, counterparty_info, reconcile_status
+        ) VALUES
+            ('2949', 'M20001', '2026-09-18 14:00:00', '중곡연세이비인후과의',
+             10900, 10900, 0, '999', '미분류', 'EXEMPT', NULL, 'HOMETAX_VERIFIED'),
+            ('2949', 'B20002', '2026-09-07 13:39:00', '뚜레쥬르 건국대병원',
+             13100, 11909, 1191, '811', '복리후생비', 'DEDUCTIBLE',
+             '현장 시공·디자인 업무 식대 및 복리후생', 'HOMETAX_VERIFIED')
+        """
+    )
+    startup_res = auto_exclude_medical_pharmacy_transactions(cur)
+    assert startup_res["updated_count"] == 1
+
+    # 4. Tax pack export puts medical/pharmacy rows in excluded_csv and bakery row in main csv
+    pack = generate_tax_accountant_pack(cur, "202609", archive_dir=tmp_path)
+    assert pack["exported_count"] == 1
+    assert pack["excluded_count"] == 3
+    assert pack["excluded_amount"] == 5_000 + 11_000 + 10_900
+    assert pack["download_urls"]["excluded_csv"] is not None
+
 
 
 

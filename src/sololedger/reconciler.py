@@ -656,7 +656,10 @@ def reconcile_single_item(
     )
     vat_ded_type = rule_result["vat_deduction_type"]
     non_ded_reason = rule_result["non_deduct_reason"]
-    if item.tax_type_code == "EXEMPT":
+    if rule_result["account_code"] == "900":
+        vat_ded_type = "NON_DEDUCTIBLE"
+        non_ded_reason = "PERSONAL_USE"
+    elif item.tax_type_code == "EXEMPT":
         vat_ded_type = "EXEMPT"
         non_ded_reason = non_ded_reason or "SIMPLIFIED_TAX"
     elif nts_non_deductible:
@@ -672,7 +675,8 @@ def reconcile_single_item(
         if item.reconcile_source != "OCR_MATCHED"
         else None
     )
-    supply_val, vat_val = _resolve_supply_and_vat(item, vat_ded_type)
+    supply_calc_type = "EXEMPT" if item.tax_type_code == "EXEMPT" else vat_ded_type
+    supply_val, vat_val = _resolve_supply_and_vat(item, supply_calc_type)
     cursor.execute(
         """
         INSERT INTO card_transactions (

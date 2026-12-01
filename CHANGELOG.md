@@ -104,3 +104,4 @@
 | 2026-11-30 | `feat` | `.env.example, deploy/cloudrun.yaml, docs/DEVELOPMENT_PLAN.md, docs/FEATURE_VERIFICATION_PLAN.md (+24 files)` | Phase 12(v1.8.0): 상호명 기반 세무회계 분류 에이전트 3단계 고도화(업태·종목 보존, Search Grounding 추론·900 가드, 배치 분류·승인 큐) | `PASSED` |
 | 2026-11-30 | `docs` | `docs/FEATURE_VERIFICATION_PLAN.md, logs/last_verification.json, logs/verification_history.jsonl` | 음수('- 금액') 취소·환불 카드 내역 5단계 자동 매칭·상계 처리 명세 및 변경 이력 동기화 | `PASSED` |
 | 2026-11-30 | `fix` | `android/app/build.gradle.kts, android/app/src/main/AndroidManifest.xml, android/app/src/main/kotlin/kr/sololedger/mobile/ui/SoloLedgerApp.kt, deploy/cloudrun.yaml (+9 files)` | Android Play 프로텍트 금융사기 방지 차단 해제(민감 알림 권한 제거) 및 모바일 상단바·Chrome 앱 설치 개선(v1.8.1) | `PASSED` |
+| 2026-12-01 | `feat` | `deploy/cloudrun.yaml, docs/FEATURE_VERIFICATION_PLAN.md, logs/architecture_graph.json, logs/last_verification.json (+16 files)` | 약국·병원·의원 거래 경비제외(900) 자동분류 및 입점매장·주차장 오분류 방지 가드 구현 | `PASSED` |

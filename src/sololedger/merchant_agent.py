@@ -18,6 +18,7 @@ from sololedger.tax_engine import (
     calculate_supply_and_vat,
     evaluate_tax_rules,
     generate_default_memo,
+    is_medical_or_pharmacy_merchant,
     is_uncertain_item_merchant,
     learn_merchant_rule,
     lookup_merchant_industry_profile,
@@ -607,13 +608,16 @@ def can_auto_apply_suggestion(
     """Return True only when an inferred classification is tax-safe to auto-apply without human review.
 
     Safety invariants:
-      - Unclassified ('999'), personal exclusion ('900'), and entertainment ('813') NEVER auto-apply.
+      - Unclassified ('999') and entertainment ('813') NEVER auto-apply.
+      - Personal exclusion ('900') only auto-applies for deterministic medical/pharmacy merchants.
       - Uncertain multi-item PG/mart/kiosk gateways NEVER auto-apply across all transactions.
       - Confidence must meet or exceed confidence_threshold.
     """
     if account_code not in ACCOUNT_CODE_NAMES:
         return False
-    if account_code in ("999", "900", "813"):
+    if account_code in ("999", "813"):
+        return False
+    if account_code == "900" and not is_medical_or_pharmacy_merchant(merchant_name):
         return False
     if is_uncertain_item_merchant(merchant_name):
         return False

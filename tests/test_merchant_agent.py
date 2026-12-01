@@ -276,28 +276,30 @@ async def test_stage2_workflow_graph_900_safety_guard_and_unknown_merchant_inter
     """[CHK-AGT-02] Verify 900 household inference never auto-commits without human confirmation."""
     cur = db_conn.cursor()
 
-    # 1. Safety helper invariants
+    # 1. Safety helper invariants (non-medical household stays human-gated; medical/pharmacy auto-excludes)
     assert can_auto_apply_suggestion("900", "미&끼 헤어퍼밍", 0.99) is False
+    assert can_auto_apply_suggestion("900", "사랑손약국", 0.95) is True
+    assert can_auto_apply_suggestion("900", "부산성소병원", 0.95) is True
     assert can_auto_apply_suggestion("813", "청담일식", 0.99) is False
     assert can_auto_apply_suggestion("999", "미상상호", 0.99) is False
     assert can_auto_apply_suggestion("830", "쿠팡 주식회사", 0.99) is False
     assert can_auto_apply_suggestion("811", "오앤콩", 0.92, 0.85) is True
 
-    # 2. Household merchant ('사랑손약국') triggers HOUSEHOLD_EXPENSE_CONFIRMATION_900 & stays 999 in DB
-    tx_pharm = _seed_tx(cur, raw_merchant_name="사랑손약국", total_amount=15_400)
-    wf_pharm = await run_transaction_workflow(cur, tx_pharm)
+    # 2a. Non-medical household merchant ('미&끼 헤어퍼밍') triggers HOUSEHOLD_EXPENSE_CONFIRMATION_900 & stays 999
+    tx_salon = _seed_tx(cur, raw_merchant_name="미&끼 헤어퍼밍", total_amount=15_400)
+    wf_salon = await run_transaction_workflow(cur, tx_salon)
     db_conn.commit()
 
-    assert wf_pharm["status"] == "INTERRUPTED"
-    assert wf_pharm["interrupt_reason"] == "HOUSEHOLD_EXPENSE_CONFIRMATION_900"
-    assert wf_pharm["suggested_account_code"] == "900"
-    db_row = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_pharm,)).fetchone())
+    assert wf_salon["status"] == "INTERRUPTED"
+    assert wf_salon["interrupt_reason"] == "HOUSEHOLD_EXPENSE_CONFIRMATION_900"
+    assert wf_salon["suggested_account_code"] == "900"
+    db_row = dict(cur.execute("SELECT * FROM card_transactions WHERE tx_id = ?", (tx_salon,)).fetchone())
     assert db_row["account_code"] == "999"
 
     # Resume confirming 900 -> commits 900 NON_DEDUCTIBLE PERSONAL_USE
     resumed = await resume_transaction_workflow(
         cur,
-        tx_pharm,
+        tx_salon,
         WorkflowResumeRequest(account_code="900", learn_rule=True),
     )
     db_conn.commit()
@@ -305,6 +307,16 @@ async def test_stage2_workflow_graph_900_safety_guard_and_unknown_merchant_inter
     assert resumed["account_code"] == "900"
     assert resumed["vat_deduction_type"] == "NON_DEDUCTIBLE"
     assert resumed["non_deduct_reason"] == "PERSONAL_USE"
+
+    # 2b. Pharmacy & hospital merchants deterministically auto-commit to 900 경비제외 without interrupting
+    for med_name in ("사랑손약국", "부산성소병원", "중곡연세이비인후과의"):
+        tx_med = _seed_tx(cur, raw_merchant_name=med_name, total_amount=11_000)
+        wf_med = await run_transaction_workflow(cur, tx_med)
+        db_conn.commit()
+        assert wf_med["status"] == "COMPLETED"
+        assert wf_med["account_code"] == "900"
+        assert wf_med["vat_deduction_type"] == "NON_DEDUCTIBLE"
+        assert wf_med["non_deduct_reason"] == "PERSONAL_USE"
 
     # 3. Unknown non-PG merchant triggers UNKNOWN_MERCHANT_INDUSTRY_REVIEW (distinct from PG memo)
     tx_unk = _seed_tx(cur, raw_merchant_name="주식회사 알수없는신규법인", total_amount=22_000)

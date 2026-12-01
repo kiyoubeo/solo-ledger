@@ -25,6 +25,7 @@ from sololedger.tax_engine import (
     calculate_supply_and_vat,
     evaluate_tax_rules,
     generate_default_memo,
+    is_medical_or_pharmacy_merchant,
     is_uncertain_item_merchant,
     learn_merchant_rule,
 )
@@ -660,7 +661,19 @@ def arithmetic_tax_validator_node(
     state.validation_passed = True
 
     if state.account_code == "900":
-        # Safety invariant: AI-suggested 900 personal exclusion requires human confirmation
+        if is_medical_or_pharmacy_merchant(state.raw_merchant_name):
+            state.vat_deduction_type = "NON_DEDUCTIBLE"
+            state.non_deduct_reason = "PERSONAL_USE"
+            state.is_vehicle_expense = False
+            if not (state.counterparty_info or "").strip():
+                state.counterparty_info = generate_default_memo(
+                    "900", state.raw_merchant_name, require_memo_prompt=False
+                )
+            state.require_human_review = False
+            state.interrupt_reason = None
+            state.next_action = "COMMIT"
+            return state
+        # Safety invariant: AI-suggested 900 personal exclusion on non-medical merchants requires human confirmation
         state.suggested_account_code = "900"
         state.account_code = "999"
         state.account_name = "미분류"
@@ -781,17 +794,24 @@ async def commit_ledger_node(
                 tax_type = m_row["tax_type_code"]
                 biz_status = m_row["biz_status"]
                 if tax_type == "EXEMPT":
-                    state.vat_deduction_type = "EXEMPT"
-                    state.non_deduct_reason = state.non_deduct_reason or "SIMPLIFIED_TAX"
                     state.supply_value, state.vat_amount = calculate_supply_and_vat(
                         state.total_amount, "EXEMPT"
                     )
+                    if state.account_code == "900":
+                        state.vat_deduction_type = "NON_DEDUCTIBLE"
+                        state.non_deduct_reason = "PERSONAL_USE"
+                    else:
+                        state.vat_deduction_type = "EXEMPT"
+                        state.non_deduct_reason = state.non_deduct_reason or "SIMPLIFIED_TAX"
                 elif tax_type in ("SIMPLIFIED", "UNREGISTERED") or biz_status in (
                     "SUSPENDED",
                     "CLOSED",
                 ):
                     state.vat_deduction_type = "NON_DEDUCTIBLE"
-                    state.non_deduct_reason = state.non_deduct_reason or "SIMPLIFIED_TAX"
+                    if state.account_code == "900":
+                        state.non_deduct_reason = "PERSONAL_USE"
+                    else:
+                        state.non_deduct_reason = state.non_deduct_reason or "SIMPLIFIED_TAX"
 
     state.biz_reg_no = safe_biz_no
 

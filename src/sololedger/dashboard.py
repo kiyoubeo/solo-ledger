@@ -26,6 +26,7 @@ from sololedger.tax_engine import (
     calculate_supply_and_vat,
     evaluate_tax_rules,
     generate_default_memo,
+    is_medical_or_pharmacy_merchant,
     is_uncertain_item_merchant,
     learn_merchant_rule,
     normalize_core_merchant_name,
@@ -370,6 +371,66 @@ _SYSTEM_AUTO_MEMOS = {
 }
 
 
+def auto_exclude_medical_pharmacy_transactions(cursor: sqlite3.Cursor) -> Dict[str, Any]:
+    """Automatically reclassify unconfirmed '999' pharmacy & hospital rows to '900' 경비제외."""
+    cursor.execute(
+        """
+        SELECT tx_id, raw_merchant_name, biz_reg_no, total_amount,
+               supply_value, vat_amount, vat_deduction_type,
+               counterparty_info, reconcile_status
+        FROM card_transactions
+        WHERE account_code = '999'
+          AND reconcile_status != 'CANCELED'
+          AND total_amount > 0
+        """
+    )
+    rows = cursor.fetchall()
+    updated_ids: List[int] = []
+    for r in rows:
+        tx_id = int(r["tx_id"])
+        m_name = str(r["raw_merchant_name"] or "")
+        cur_memo = str(r["counterparty_info"] or "").strip()
+        if cur_memo and cur_memo not in _SYSTEM_AUTO_MEMOS:
+            continue
+        if not is_medical_or_pharmacy_merchant(m_name):
+            rule_eval = evaluate_tax_rules(cursor, m_name, r["biz_reg_no"])
+            if rule_eval["account_code"] != "900":
+                continue
+        was_exempt = (
+            r["vat_deduction_type"] == "EXEMPT"
+            and int(r["vat_amount"]) == 0
+            and int(r["supply_value"]) == int(r["total_amount"])
+        )
+        if r["reconcile_status"] == "HOMETAX_VERIFIED" or was_exempt:
+            sup, vat = int(r["supply_value"]), int(r["vat_amount"])
+        else:
+            sup, vat = calculate_supply_and_vat(int(r["total_amount"]), "NON_DEDUCTIBLE")
+        excl_memo = generate_default_memo("900", m_name, require_memo_prompt=False)
+        cursor.execute(
+            """
+            UPDATE card_transactions
+            SET account_code = '900',
+                account_name = '경비제외',
+                vat_deduction_type = 'NON_DEDUCTIBLE',
+                non_deduct_reason = 'PERSONAL_USE',
+                is_vehicle_expense = 0,
+                supply_value = ?,
+                vat_amount = ?,
+                counterparty_info = COALESCE(?, counterparty_info),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE tx_id = ?
+            """,
+            (sup, vat, excl_memo, tx_id),
+        )
+        _refresh_receipt_archived_filename(cursor, tx_id)
+        sync_linked_negative_cancellations_for_tx(cursor, tx_id)
+        updated_ids.append(tx_id)
+    return {
+        "updated_count": len(updated_ids),
+        "updated_tx_ids": updated_ids,
+    }
+
+
 def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
     """Re-evaluate tax classification rules and populate smart default memos across ledger rows."""
     # First normalize VAT on unexported rows belonging to EXEMPT merchants
@@ -469,9 +530,13 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                 if is_uncertain_item_merchant(m_name):
                     should_reclassify = True
             elif rule_eval["account_code"] != "999":
-                if cur_code == "999" or (
-                    cur_code in ("830", "831", "812", "822")
-                    and rule_eval["account_code"] != cur_code
+                if (
+                    cur_code == "999"
+                    or (
+                        cur_code in ("830", "831", "812", "822")
+                        and rule_eval["account_code"] != cur_code
+                    )
+                    or (rule_eval["account_code"] == "900" and cur_code != "900")
                 ):
                     should_reclassify = True
         elif cur_memo and cur_code in ("999", "830", "831"):
@@ -525,23 +590,33 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                     "ENTERTAINMENT",
                     "PASSENGER_TRANSPORT",
                 )
+                was_exempt_row = (
+                    r["vat_deduction_type"] == "EXEMPT"
+                    and int(r["vat_amount"]) == 0
+                    and int(r["supply_value"]) == int(r["total_amount"])
+                )
                 keep_hometax_non_ded = (
                     r["reconcile_status"] == "HOMETAX_VERIFIED"
                     and r["vat_deduction_type"] in ("EXEMPT", "NON_DEDUCTIBLE")
                     and not (was_pass_car_or_ent and rule_eval["vat_deduction_type"] == "DEDUCTIBLE")
                 )
-                new_vat_type = (
-                    r["vat_deduction_type"]
-                    if keep_hometax_non_ded
-                    else rule_eval["vat_deduction_type"]
-                )
-                new_reason = (
-                    r["non_deduct_reason"]
-                    if keep_hometax_non_ded and rule_eval["non_deduct_reason"] is None
-                    else rule_eval["non_deduct_reason"]
-                )
-                is_veh = 1 if rule_eval["is_vehicle_expense"] else 0
-                if r["reconcile_status"] == "HOMETAX_VERIFIED":
+                if new_code == "900":
+                    new_vat_type = "NON_DEDUCTIBLE"
+                    new_reason = "PERSONAL_USE"
+                    is_veh = 0
+                else:
+                    new_vat_type = (
+                        r["vat_deduction_type"]
+                        if keep_hometax_non_ded
+                        else rule_eval["vat_deduction_type"]
+                    )
+                    new_reason = (
+                        r["non_deduct_reason"]
+                        if keep_hometax_non_ded and rule_eval["non_deduct_reason"] is None
+                        else rule_eval["non_deduct_reason"]
+                    )
+                    is_veh = 1 if rule_eval["is_vehicle_expense"] else 0
+                if r["reconcile_status"] == "HOMETAX_VERIFIED" or was_exempt_row:
                     sup, vat = int(r["supply_value"]), int(r["vat_amount"])
                 else:
                     sup, vat = calculate_supply_and_vat(int(r["total_amount"]), new_vat_type)
@@ -560,6 +635,8 @@ def reapply_tax_rules_to_ledger(cursor: sqlite3.Cursor) -> Dict[str, Any]:
                     """,
                     (new_code, new_name, new_vat_type, new_reason, is_veh, sup, vat, tx_id),
                 )
+                if new_code == "900":
+                    sync_linked_negative_cancellations_for_tx(cursor, tx_id)
             _refresh_receipt_archived_filename(cursor, tx_id)
             reclassified_count += 1
 
@@ -821,7 +898,12 @@ def build_dashboard_summary(
             (resolved_start, resolved_end),
         )
     else:
-        target_ym = (year_month or now.strftime("%Y%m")).strip().upper()
+        if year_month and year_month.strip():
+            target_ym = year_month.strip().upper()
+        elif monthly_counts.get(current_ym, 0) > 0 or not ym_rows:
+            target_ym = current_ym
+        else:
+            target_ym = str(ym_rows[0][0]).strip().upper()
         if target_ym == "ALL":
             target_year = year or now.year
             resolved_start = min_tx_date

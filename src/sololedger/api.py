@@ -54,6 +54,7 @@ from sololedger.config import (
     settings,
 )
 from sololedger.dashboard import (
+    auto_exclude_medical_pharmacy_transactions,
     build_dashboard_summary,
     bulk_update_transactions,
     delete_transactions_by_ids,
@@ -235,7 +236,11 @@ async def lifespan(app: FastAPI):
                 try:
                     cur_s = conn_s.cursor()
                     c_res = auto_process_negative_cancellations(cur_s)
-                    if int(c_res.get("updated_total_count") or 0) > 0:
+                    m_res = auto_exclude_medical_pharmacy_transactions(cur_s)
+                    if (
+                        int(c_res.get("updated_total_count") or 0) > 0
+                        or int(m_res.get("updated_count") or 0) > 0
+                    ):
                         conn_s.commit()
                         any_startup_cancel_fixed = True
                 except Exception:
@@ -2364,6 +2369,7 @@ async def import_phone_sms_endpoint(
 
 
 @app.post("/api/v1/system/reapply-rules")
+@app.post("/api/v1/transactions/reapply-rules", include_in_schema=False)
 async def reapply_rules_endpoint(
     x_api_key: Optional[str] = Header(default=None),
     sololedger_api_key: Optional[str] = Header(default=None, alias="SOLOLEDGER_API_KEY"),

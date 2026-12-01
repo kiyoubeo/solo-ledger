@@ -182,8 +182,14 @@ def apply_merchant_tax_status_to_ledger(
             UPDATE card_transactions
             SET supply_value = total_amount,
                 vat_amount = 0,
-                vat_deduction_type = 'EXEMPT',
-                non_deduct_reason = COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX'),
+                vat_deduction_type = CASE
+                    WHEN account_code = '900' THEN 'NON_DEDUCTIBLE'
+                    ELSE 'EXEMPT'
+                END,
+                non_deduct_reason = CASE
+                    WHEN account_code = '900' THEN 'PERSONAL_USE'
+                    ELSE COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX')
+                END,
                 updated_at = CURRENT_TIMESTAMP
             WHERE biz_reg_no = ?
             """,
@@ -198,7 +204,10 @@ def apply_merchant_tax_status_to_ledger(
             """
             UPDATE card_transactions
             SET vat_deduction_type = 'NON_DEDUCTIBLE',
-                non_deduct_reason = COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX'),
+                non_deduct_reason = CASE
+                    WHEN account_code = '900' THEN 'PERSONAL_USE'
+                    ELSE COALESCE(non_deduct_reason, 'SIMPLIFIED_TAX')
+                END,
                 updated_at = CURRENT_TIMESTAMP
             WHERE biz_reg_no = ?
             """,

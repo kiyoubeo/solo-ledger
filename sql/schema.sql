@@ -152,7 +152,7 @@ CREATE INDEX IF NOT EXISTS idx_mtp_review_status ON merchant_tax_profiles(review
 
 -- Initial Seed Data for 1-Person Corporation Tax Rules (Firefly III-style expanded ruleset)
 DELETE FROM tax_classification_rules
-WHERE priority IN (10, 20, 25, 30, 35, 38, 40);
+WHERE priority IN (10, 15, 20, 25, 30, 35, 38, 40);
 INSERT OR IGNORE INTO tax_classification_rules
 (priority, match_field, match_pattern, target_account_code, target_account_name, force_non_deductible, non_deduct_reason, set_vehicle_flag, require_memo_prompt)
 VALUES

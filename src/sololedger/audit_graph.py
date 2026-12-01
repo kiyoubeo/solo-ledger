@@ -16,7 +16,7 @@ from sololedger.sms_parser import (
     is_blocked_personal_card_code,
     load_corp_card_policy,
 )
-from sololedger.tax_engine import is_uncertain_item_merchant
+from sololedger.tax_engine import is_medical_or_pharmacy_merchant, is_uncertain_item_merchant
 from sololedger.vehicle_tracker import get_vehicle_expense_summary
 
 
@@ -391,7 +391,9 @@ async def audit_tax_disallowance_risk(snapshot: Dict[str, Any]) -> List[AuditIss
             except ValueError:
                 is_weekend = False
 
-        if _PERSONAL_HOUSEHOLD_RE.search(merchant_name):
+        if _PERSONAL_HOUSEHOLD_RE.search(merchant_name) or is_medical_or_pharmacy_merchant(
+            merchant_name
+        ):
             issues.append(
                 AuditIssue(
                     tx_id=tx_id,

@@ -203,7 +203,10 @@ def _apply_cached_merchant_overrides(
 
     tax_type = row["tax_type_code"]
     biz_status = row["biz_status"]
-    if tax_type == "EXEMPT":
+    if result["account_code"] == "900":
+        result["vat_deduction_type"] = "NON_DEDUCTIBLE"
+        result["non_deduct_reason"] = "PERSONAL_USE"
+    elif tax_type == "EXEMPT":
         result["vat_deduction_type"] = "EXEMPT"
         result["non_deduct_reason"] = result["non_deduct_reason"] or "SIMPLIFIED_TAX"
     elif tax_type in ("SIMPLIFIED", "UNREGISTERED") or biz_status in ("SUSPENDED", "CLOSED"):
@@ -218,6 +221,30 @@ def _apply_cached_merchant_overrides(
         result["vat_deduction_type"] = "DEDUCTIBLE"
 
     return result
+
+
+_BUILTIN_MEDICAL_PHARMACY_RE = re.compile(
+    r"(약국|병원|의료원|한의원|"
+    r"(?<!심)(?<!평)(?<!대)(?<!국회)(?<!시)(?<!구)(?<!군)(?<!도)의원|"
+    r"보건소|보건지소|산후조리원|건강검진센터|종합검진센터|검진센터|"
+    r"정형외과|성형외과|신경외과|흉부외과|대장항문외과|유방외과|"
+    r"이비인후과|피부과|산부인과|소아청소년과|소아과|"
+    r"가정의학과|재활의학과|마취통증의학과|통증의학과|통증클리닉|"
+    r"정신건강의학과|신경정신과|비뇨의학과|비뇨기과|영상의학과|진단검사의학과|핵의학과|"
+    r"(?:이비인후|소아청소년|마취통증의학|정신건강의학|가정의학|재활의학|비뇨의학|영상의학)과?$|"
+    r"(?<!김)(?<!참)(?<!멸)(?<!갈)(?<!꽁)치과(?:의원?|병원|클리닉|센터|\s|$|[(\uff08\d])|"
+    r"(?<!국)(?<!시)(?<!실)(?<!사)(?<!구)(?<!안)내과(?:의원?|병원|클리닉|센터|\s|$|[(\uff08\d])|"
+    r"(?<!보)(?<!방)(?<!대)(?<!현)(?<!초)안과(?:의원?|병원|클리닉|센터|\s|$|[(\uff08\d])|"
+    r"(?<!실)(?<!야)(?<!해)(?<!교)(?<!시)(?<!장)(?<!과)외과(?:의원?|병원|클리닉|센터|\s|$|[(\uff08\d])|"
+    r"(?:신경과|정신과)(?:의원?|병원|클리닉|센터|\s|$|[(\uff08\d]))",
+    re.IGNORECASE,
+)
+_MEDICAL_TENANT_EXCLUSION_RE = re.compile(
+    r"(주차|파킹|하이파킹|아마노|시설관리|도시관리|관리공단|"
+    r"장례식장|장례예식|화원|꽃집|플라워|"
+    r"구내식당|푸드코트|본죽|죽이야기|맥주|비어|호프)",
+    re.IGNORECASE,
+)
 
 
 _BUILTIN_INSURANCE_RE = re.compile(
@@ -382,6 +409,20 @@ def is_uncertain_item_merchant(merchant_name: Optional[str]) -> bool:
     return bool(_BUILTIN_UNCERTAIN_ITEM_RE.search(m_txt))
 
 
+def is_medical_or_pharmacy_merchant(merchant_name: Optional[str]) -> bool:
+    """Return True when merchant_name is a pharmacy or hospital/clinic (excluding F&B/parking tenants)."""
+    m_txt = _normalize_merchant_text(merchant_name)
+    if not m_txt:
+        return False
+    if _PG_GATEWAY_GUARD_RE.search(m_txt):
+        return False
+    if _BUILTIN_CVS_FOOD_BRANCH_GUARD_RE.search(m_txt) or _UNCERTAIN_FOOD_TENANT_GUARD_RE.search(m_txt):
+        return False
+    if _MEDICAL_TENANT_EXCLUSION_RE.search(m_txt):
+        return False
+    return bool(_BUILTIN_MEDICAL_PHARMACY_RE.search(m_txt))
+
+
 def _classify_by_hometax_industry(
     biz_category: Optional[str], biz_item: Optional[str]
 ) -> Optional[Dict[str, Any]]:
@@ -392,6 +433,19 @@ def _classify_by_hometax_industry(
     if not combined:
         return None
 
+    if re.search(
+        r"(약국|조제약|의약품\s*소매|일반의원|전문과의원|치과의원|한의원|"
+        r"종합병원|일반병원|치과병원|한방병원|요양병원|동물병원|조산원|보건업)",
+        combined,
+    ) and not re.search(r"(장례식장|주차장|음식|커피|카페|제과|편의점)", combined):
+        return {
+            "account_code": "900",
+            "account_name": "경비제외",
+            "vat_deduction_type": "NON_DEDUCTIBLE",
+            "non_deduct_reason": "PERSONAL_USE",
+            "is_vehicle_expense": False,
+            "require_memo_prompt": False,
+        }
     if re.search(r"(유흥주점|단란주점)", combined):
         return {
             "account_code": "813",
@@ -595,6 +649,16 @@ def evaluate_tax_rules(
         )
 
     # 4. Specific single-purpose business categories
+    if is_medical_or_pharmacy_merchant(m_txt):
+        base_med = {
+            "account_code": "900",
+            "account_name": "경비제외",
+            "vat_deduction_type": "NON_DEDUCTIBLE",
+            "non_deduct_reason": "PERSONAL_USE",
+            "is_vehicle_expense": False,
+            "require_memo_prompt": False,
+        }
+        return _apply_cached_merchant_overrides(cursor, base_med, merchant_name, biz_reg_no)
     if _BUILTIN_INSURANCE_RE.search(m_txt):
         base_ins = {
             "account_code": "821",
@@ -710,6 +774,9 @@ def evaluate_tax_rules(
         memo_prompt,
     ) in cursor.fetchall():
         if re.search(pattern, m_txt, re.IGNORECASE):
+            # Guard: hospital F&B/parking/funeral tenants must not match seed rule 15 (900 경비제외)
+            if acc_code == "900" and not is_medical_or_pharmacy_merchant(m_txt):
+                continue
             # Guard: branch names like '연산파크시티점' on cafes/food must not match '파크' in 822
             if (
                 acc_code == "822"

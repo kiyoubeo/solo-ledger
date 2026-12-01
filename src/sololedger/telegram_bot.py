@@ -46,6 +46,10 @@ _MEMO_ACCOUNT_KEYWORDS = [
         re.compile(r"(피자헛|도미노피자|굽네치킨|교촌치킨|도시락)"),
         ("811", "복리후생비", False, None),
     ),
+    (
+        re.compile(r"(처방조제|조제약|진료비|외래진료|입원비|치과치료|한의원진료)"),
+        ("900", "경비제외", True, "PERSONAL_USE"),
+    ),
 ]
 
 
